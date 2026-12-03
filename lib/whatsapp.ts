@@ -71,6 +71,48 @@ export async function sendWhatsAppMessage(creds: WhatsAppCreds, to: string, text
   await postMessage(creds, { to, type: "text", text: { body: text } });
 }
 
+// Sube un archivo a WhatsApp y devuelve su media_id (válido ~30 días en Meta).
+// Mismo endpoint en Meta y en el proxy de Kapso: POST /{phone_id}/media,
+// multipart con `messaging_product`, `type` y `file`.
+export async function uploadWhatsAppMedia(
+  creds: WhatsAppCreds,
+  data: Buffer,
+  mimeType: string,
+  fileName: string
+): Promise<string> {
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", mimeType);
+  form.append("file", new Blob([new Uint8Array(data)], { type: mimeType }), fileName);
+  try {
+    const res = await axios.post(`${apiBase(creds.provider)}/${creds.phoneId}/media`, form, {
+      headers: authHeaders(creds),
+      maxBodyLength: 20 * 1024 * 1024,
+    });
+    const id = res.data?.id;
+    if (!id) throw new Error("WhatsApp no devolvió el id del archivo subido");
+    return String(id);
+  } catch (err) {
+    throw toSafeError(err);
+  }
+}
+
+// Envía un documento (PDF) ya subido con uploadWhatsAppMedia. `filename` es el
+// nombre que ve quien lo recibe; `caption` es el texto bajo el archivo.
+export async function sendWhatsAppDocument(
+  creds: WhatsAppCreds,
+  to: string,
+  mediaId: string,
+  filename: string,
+  caption?: string
+): Promise<void> {
+  await postMessage(creds, {
+    to,
+    type: "document",
+    document: { id: mediaId, filename, ...(caption ? { caption } : {}) },
+  });
+}
+
 // Envía un mensaje basado en un template aprobado por Meta.
 // Necesario para mensajes proactivos (fuera de la ventana de 24h del cliente).
 // `params` se mapea a las variables {{1}}, {{2}}... del template, en orden.

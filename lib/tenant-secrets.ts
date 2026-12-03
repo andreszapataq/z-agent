@@ -7,7 +7,7 @@
 // envío de WhatsApp) sigue leyendo los tokens completos con getTenant /
 // getTenantByPhone, que no pasan por aquí.
 
-export const TOKEN_FIELDS = ["whatsapp_token", "hubspot_token"] as const;
+export const TOKEN_FIELDS = ["whatsapp_token", "hubspot_token", "proposals_api_secret"] as const;
 export type TokenField = (typeof TOKEN_FIELDS)[number];
 
 const MASK = "…";

@@ -37,6 +37,16 @@ export const tenantCreateSchema = z.object({
 
   // Resumen diario de tareas pendientes via WhatsApp libre
   daily_digest_enabled: z.boolean().optional(),
+
+  // API del generador de propuestas (PDF). Solo https.
+  proposals_api_url: z
+    .string()
+    .url()
+    .max(512)
+    .refine((u) => u.startsWith("https://"), "proposals_api_url debe ser https")
+    .nullable()
+    .optional(),
+  proposals_api_secret: z.string().max(512).nullable().optional(),
 });
 
 export const tenantUpdateSchema = tenantCreateSchema.partial().extend({

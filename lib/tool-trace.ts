@@ -86,6 +86,10 @@ export function summarizeTool(
     }
     case "list_tasks":
       return `list_tasks → ${count(data) ?? "?"} tarea(s)`;
+    case "generate_proposal": {
+      const d = data as { file_name?: string; crm?: string } | null;
+      return `generate_proposal(${short(String(input?.institution ?? ""), 40)}, ${input?.discount}%, ${input?.payment_terms}) → PDF enviado al chat: ${d?.file_name ?? "?"}; CRM: ${short(String(d?.crm ?? "?"), 80)}`;
+    }
     default:
       return `${name} → ${short(typeof data === "string" ? data : JSON.stringify(data))}`;
   }

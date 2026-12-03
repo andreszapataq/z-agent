@@ -8,6 +8,7 @@ import type { AgentInput } from "./inbound";
 import { formatForWhatsApp } from "./whatsapp-format";
 import { summarizeTool, stripInternalTrace } from "./tool-trace";
 import { safeError, type HttpErrorLike } from "./safe-error";
+import { deliverProposal, validateProposalParams } from "./proposals";
 
 // Modelo del agente: Claude vía la API de Anthropic. Se puede cambiar sin
 // deploy de código con la variable AGENT_MODEL.
@@ -63,6 +64,12 @@ type ToolInput = {
   include_completed?: boolean;
   allow_duplicate?: boolean;
   without_company?: boolean;
+  client_type?: string;
+  institution?: string;
+  contact_name?: string;
+  contact_role?: string;
+  discount?: number;
+  payment_terms?: string;
 };
 
 const FUNCTION_DEFS: FunctionDef[] = [
@@ -336,6 +343,37 @@ const FUNCTION_DEFS: FunctionDef[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "generate_proposal",
+      description:
+        "Genera el PDF de la propuesta económica (carta + tabla de precios con el descuento) y se lo ENVÍA AL USUARIO en este chat de WhatsApp; además lo adjunta en el CRM (nota con el PDF en el contacto y/o deal). NO le envía nada al cliente: el comercial lo envía desde HubSpot. Llámala SOLO después de que el usuario confirmó el resumen de datos (ver REGLA DE PROPUESTAS).",
+      parameters: {
+        type: "object",
+        properties: {
+          client_type: {
+            type: "string",
+            enum: ["ips", "distribuidor"],
+            description: "Lista de precios: 'ips' para clínica/hospital/IPS, 'distribuidor' para distribuidores.",
+          },
+          institution: { type: "string", description: "Nombre de la institución como aparecerá en la carta (ej. 'Clínica La Estancia')." },
+          contact_name: { type: "string", description: "Destinatario con tratamiento si aplica (ej. 'Dra. Ana Gómez', 'Sr. Juan Pérez')." },
+          contact_role: { type: "string", description: "Cargo del destinatario (ej. 'Jefe de Compras')." },
+          city: { type: "string", description: "Ciudad - Departamento (ej. 'Popayán - Cauca')." },
+          discount: { type: "number", description: "Porcentaje de descuento, de 0 a 50. Debe darlo el usuario." },
+          payment_terms: {
+            type: "string",
+            enum: ["30", "60", "90", "contado"],
+            description: "Condición de pago: 30, 60 o 90 días, o contado. Debe darla el usuario.",
+          },
+          contact_id: { type: "string", description: "ID del contacto en el CRM (de search_contact), para adjuntar el PDF." },
+          deal_id: { type: "string", description: "ID del deal (de search_deal), si existe, para adjuntar el PDF." },
+        },
+        required: ["client_type", "institution", "contact_name", "contact_role", "city", "discount", "payment_terms"],
+      },
+    },
+  },
 ];
 
 const TOOLS: Anthropic.Tool[] = FUNCTION_DEFS.map((t) => ({
@@ -343,6 +381,16 @@ const TOOLS: Anthropic.Tool[] = FUNCTION_DEFS.map((t) => ({
   description: t.function.description,
   input_schema: t.function.parameters as Anthropic.Tool.InputSchema,
 }));
+
+// Herramientas que dependen de configuración del tenant: solo se ofrecen al
+// modelo cuando el tenant las tiene habilitadas.
+function toolsForTenant(tenant: Tenant): Anthropic.Tool[] {
+  return proposalsEnabled(tenant) ? TOOLS : TOOLS.filter((t) => t.name !== "generate_proposal");
+}
+
+function proposalsEnabled(tenant: Tenant): boolean {
+  return Boolean(tenant.proposals_api_url && tenant.proposals_api_secret);
+}
 
 async function logActivity(tenantId: string, action: string, details: Record<string, unknown>) {
   try {
@@ -453,6 +501,17 @@ IMPORTANTE — "pendiente" NO significa "de hoy". Una tarea pendiente es cualqui
 
 Al responder, agrupa las tareas por estado temporal y preséntalas en este orden: primero las VENCIDAS (fecha anterior a hoy), luego las de HOY, luego las PRÓXIMAS (fecha futura). Muestra cada tarea con título, fecha (y hora si la hay) y el deal/contacto asociado. Si no hay tareas en el rango, dilo claramente.`;
 
+  const proposalContext = proposalsEnabled(tenant)
+    ? `\n\n📄 REGLA DE PROPUESTAS ECONÓMICAS: cuando el usuario pida generar/hacer/preparar una propuesta económica o cotización para un cliente, usa \`generate_proposal\`. Flujo:
+1. Identifica al destinatario con \`search_contact\` (trae id, empresa, cargo, ciudad y correo) y busca su negocio con \`search_deal\` para tener \`deal_id\` si existe. Si el contacto no está en el CRM, ofrece crearlo antes (el comercial necesita el contacto con correo en HubSpot para enviarle la propuesta).
+2. Reúne TODOS los datos: tipo de cliente (IPS = clínica/hospital/IPS; distribuidor), institución, destinatario (con tratamiento: Dr./Dra./Sr./Sra.), cargo, ciudad - departamento, % de descuento (0 a 50) y condición de pago (30, 60, 90 días o contado). Usa lo que trajo el CRM y pide solo lo que falte, todo en UN mensaje. NUNCA asumas el descuento ni la condición de pago: son decisiones comerciales, pídelos siempre si el usuario no los dio en esta conversación. Si el tipo de cliente no es obvio por el nombre de la institución, pregúntalo.
+3. Antes de generar, muestra un resumen corto (institución, destinatario, cargo, ciudad, lista IPS/distribuidor, descuento, plazo) y pide confirmación. Genera solo con un "sí" explícito.
+4. Al llamar la tool pasa \`contact_id\` y \`deal_id\` cuando los tengas. La tool ya envía el PDF a este chat: no digas que lo vas a enviar, di que ya está arriba.
+5. Después de generarla: dile al usuario que el PDF está en el chat y en HubSpot (según lo que diga el campo \`crm\` del resultado; si no se adjuntó, dilo tal cual) y que para enviarla al cliente debe usar la plantilla de propuesta desde el contacto en HubSpot, adjuntando el PDF. Si el contacto no tiene correo en el CRM, avísalo y ofrece agregarlo con \`update_contact\`.
+6. NO muevas el deal a la etapa de propuesta por haber generado el PDF: el sistema lo mueve solo y crea la tarea de seguimiento cuando el correo sale desde HubSpot con la plantilla. Generar ≠ enviar.
+7. Si el usuario pide cambios (otro descuento, otro plazo, corregir un dato), genera una nueva con los datos corregidos; la anterior queda en HubSpot como versión previa.`
+    : "";
+
   // Historial reciente de la conversación (turnos user/assistant) para que
   // el agente pueda actuar sobre confirmaciones y referencias del mensaje
   // anterior ("Sí", "marcala como completada"). Vacío si no hay phone.
@@ -492,7 +551,8 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
     tasksContext +
     appointmentContext +
     listTasksContext +
-    completeTaskContext;
+    completeTaskContext +
+    proposalContext;
   const dynamicSystem = (dateContext + recentTasksContext).trim();
 
   const system: Anthropic.TextBlockParam[] = [
@@ -533,6 +593,7 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
   // Consumo de tokens del turno, para seguir el costo en activity_log.
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
   const model = process.env.AGENT_MODEL || DEFAULT_MODEL;
+  const tools = toolsForTenant(tenant);
 
   // Persistimos la respuesta final del agente antes de devolverla, para que
   // el siguiente mensaje de la conversación la tenga como contexto.
@@ -567,7 +628,7 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
       // modelo. Mismo TTL (5 min) que el marcador del bloque estable.
       cache_control: { type: "ephemeral" },
       system,
-      tools: TOOLS,
+      tools,
       messages,
     });
 
@@ -705,6 +766,36 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
               contactName: t.contactName,
             }));
             toolResult = JSON.stringify(tasks);
+            break;
+          }
+          case "generate_proposal": {
+            if (!proposalsEnabled(tenant)) {
+              throw new Error("la generación de propuestas no está habilitada para este cliente");
+            }
+            if (!phone) throw new Error("no hay un número de WhatsApp al cual enviar el PDF");
+            const v = validateProposalParams(input);
+            if (!v.ok) {
+              // Dato faltante o inválido: error para que el agente lo pida.
+              toolResult = JSON.stringify({ status: "invalid", errors: v.errors });
+              isError = true;
+              break;
+            }
+            const sent = await deliverProposal({
+              tenant,
+              crm,
+              to: phone,
+              params: v.params,
+              contactId: input.contact_id || undefined,
+              dealId: input.deal_id || undefined,
+            });
+            await logActivity(tenant.id, "proposal_generated", {
+              ...v.params,
+              contact_id: input.contact_id || null,
+              deal_id: input.deal_id || null,
+              file_name: sent.file_name,
+              crm: sent.crm,
+            });
+            toolResult = JSON.stringify(sent);
             break;
           }
           default:

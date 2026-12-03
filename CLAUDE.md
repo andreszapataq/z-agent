@@ -81,6 +81,8 @@ Why the `status` enum and not a boolean: real CRM names rarely match the dictate
 
 ⚠️ **Rate limit**: HubSpot's *search* endpoints have a special low cap (~4-5 req/s per account). A naive `Promise.all` over N names made most requests bounce with 429 (reported back as "no se pudo verificar por límite de consultas" — the anti-hallucination guardrail correctly refused to guess). So `HubSpotAdapter.searchCompany` runs a **concurrency pool (3 at a time) with retry+backoff on 429**, not full parallelism. Any new feature that fans out HubSpot search calls must do the same.
 
+`attachFile` is an **optional** adapter method (HubSpot implements it; native has no file storage) — check for it before calling.
+
 `lib/crm/index.ts` is the factory — `getCrmAdapter(tenant)` returns the right implementation. To add Salesforce or any new CRM: implement `CrmAdapter`, add the case in `index.ts`.
 
 ### Multi-tenancy
@@ -104,6 +106,15 @@ When a HubSpot deal enters the configured proposal stage (or when `pollProposalE
 - **Dedup**: `activity_log.action = 'proposal_followup_queued'` keyed on `details->>deal_id`.
 - **Resend re-arm**: the dedup above is permanent per `deal_id`, which suppressed the follow-up when a bounced proposal was corrected and re-sent (the bounced send already created deal + task, so the real send got no reminder). The email poll is blind to delivery status — a bounce looks identical to a delivery. Fix: when `syncTenantEmails` syncs a **new** proposal email (new `email_id`, so not a reprocess) onto a **pre-existing** deal (`dealAction` `moved` or `already_at_stage`, i.e. a genuine re-send — `created` is skipped since it has no prior follow-up), it renames that deal's prior `proposal_followup_queued` row to **`proposal_followup_resent`**. Because the email sync runs *before* `pollProposalNotifications` in the same cron (`check-deals`) and the notification dedup only matches `action = 'proposal_followup_queued'`, the rename re-arms exactly one fresh follow-up for the new send without breaking the daily anti-spam dedup. Rename (not delete) preserves the audit trail. Idempotent: the `email_id` dedup ensures each re-send re-arms only once.
 - **Auth**: `Authorization: Bearer <CRON_SECRET>` (Vercel Cron sends this when `CRON_SECRET` is set).
+
+### Economic proposals (PDF) from WhatsApp (`lib/proposals.ts`)
+
+The commercial asks the agent for a proposal; the agent returns the PDF in the chat and attaches it in HubSpot. **The agent never emails the client**: HubSpot's API can't send 1:1 sales emails on QNA's plan (Sales Hub Starter — sequences need Pro, single-send needs Marketing Enterprise), so the commercial sends it from HubSpot with the proposal template, attaching the PDF. That send is what the existing cron detects (`pollProposalEmails`) to move the deal to "propuesta" and create the follow-up task — so the agent must **not** move the deal when generating (generate ≠ send; rule 6 of `proposalContext`).
+
+- **PDF source**: the tenant's own generator, not Z-Agent. For QNA it's `qna-propuestas` (`POST /api/proposals`, separate repo/Vercel project), which owns the letter template and both price lists (IPS / distribuidor). Z-Agent only collects the data and calls it with `Authorization: Bearer <tenant.proposals_api_secret>`; `fetchProposalPdf` rebuilds errors as plain `Error`s (no axios config → no secret in logs) and decodes the API's JSON error details so the agent can ask for the right field.
+- **Enablement**: `generate_proposal` is offered to the model (and `proposalContext`, layer 2, is appended to the prompt) only when the tenant has both `proposals_api_url` and `proposals_api_secret` (`toolsForTenant`). `proposals_api_secret` is in `TOKEN_FIELDS`, so the admin panel only ever sees it masked; the panel has no inputs for these two columns yet — set them in the DB.
+- **Inputs**: client type (`ips` | `distribuidor`), institution, contact (with title), role, "Ciudad - Departamento", discount 0–50 and payment terms (30/60/90/contado), validated by `validateProposalParams` before the API call. Discount and terms are never defaulted: the prompt forces the agent to ask, show a summary and wait for an explicit "sí".
+- **Delivery**: `uploadWhatsAppMedia` + `sendWhatsAppDocument` (`lib/whatsapp.ts`, same `/{phone_id}/media` endpoint for Meta and Kapso) send the PDF to the requester mid-loop; then `crm.attachFile` (optional `CrmAdapter` method; HubSpot only) uploads it to HubSpot Files as **PRIVATE** under `/Z-Agent/Propuestas` and creates a note with `hs_attachment_ids` on the contact and/or deal. Failing to attach doesn't fail the tool (the PDF is already in the chat); the reason goes back in `crm` (403 = the HubSpot key lacks the **`files`** scope). Logged as `activity_log.action = 'proposal_generated'`.
 
 ### Daily task digest (proactive WhatsApp)
 

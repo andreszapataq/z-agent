@@ -35,6 +35,11 @@ export type Tenant = {
   // tareas vencidas + hoy + esta semana.
   daily_digest_enabled: boolean;
 
+  // API del generador de propuestas económicas (PDF). Con la URL definida el
+  // agente ofrece `generate_proposal`. Ver lib/proposals.ts.
+  proposals_api_url: string | null;
+  proposals_api_secret: string | null;
+
   created_at: string;
   updated_at: string;
 };
