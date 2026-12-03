@@ -1,5 +1,7 @@
 import axios, { AxiosInstance, AxiosResponse } from "axios";
 import {
+  AttachFileInput,
+  AttachFileResult,
   CrmAdapter,
   Company,
   CompanyInput,
@@ -705,6 +707,59 @@ export class HubSpotAdapter implements CrmAdapter {
       }
       throw err;
     }
+  }
+
+  // Sube el archivo a HubSpot Files (privado) y crea una nota que lo adjunta,
+  // asociada al contacto y/o deal. Así el comercial lo encuentra en la línea
+  // de tiempo y puede adjuntarlo al correo desde HubSpot ("Adjuntar" → archivos
+  // de HubSpot). Requiere el scope `files` en el token del tenant (sin él,
+  // HubSpot responde 403 y el error sube al llamador; no hay éxito simulado
+  // porque el comercial necesita saber que el archivo NO quedó en el CRM).
+  async attachFile(input: AttachFileInput): Promise<AttachFileResult> {
+    if (!input.contactId && !input.dealId) {
+      throw new Error("attachFile requiere al menos contactId o dealId");
+    }
+
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(input.data)], { type: input.mimeType }), input.fileName);
+    form.append("fileName", input.fileName);
+    form.append("folderPath", "/Z-Agent/Propuestas");
+    // PRIVATE: la URL del archivo no es pública (lleva precios del cliente).
+    // duplicateValidationStrategy NONE: dos propuestas con el mismo nombre
+    // (p.ej. regenerada con otro descuento) se guardan ambas.
+    form.append(
+      "options",
+      JSON.stringify({ access: "PRIVATE", overwrite: false, duplicateValidationStrategy: "NONE" })
+    );
+    const upload = await this.client.post<{ id?: string }>("/files/v3/files", form, {
+      maxBodyLength: 20 * 1024 * 1024,
+    });
+    const fileId = upload.data?.id;
+    if (!fileId) throw new Error("HubSpot no devolvió el id del archivo subido");
+
+    // note↔contact = 202, note↔deal = 214 (HUBSPOT_DEFINED).
+    const associations: HubSpotAssociationInput[] = [];
+    if (input.contactId) {
+      associations.push({
+        to: { id: input.contactId },
+        types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 202 }],
+      });
+    }
+    if (input.dealId) {
+      associations.push({
+        to: { id: input.dealId },
+        types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 214 }],
+      });
+    }
+    const note = await this.client.post<{ id?: string }>("/crm/v3/objects/notes", {
+      properties: {
+        hs_note_body: input.note,
+        hs_timestamp: Date.now(),
+        hs_attachment_ids: fileId,
+      },
+      associations,
+    });
+    return { fileId: String(fileId), noteId: String(note.data?.id ?? "") };
   }
 
   async listTasks(input: {

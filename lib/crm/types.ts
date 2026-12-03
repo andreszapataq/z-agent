@@ -148,4 +148,20 @@ export interface CrmAdapter {
   }): Promise<TaskItem[]>;
   completeTask(taskId: string): Promise<string>;
   listStages(): Promise<StageInfo[]>;
+  // Guarda un archivo en el CRM y lo deja visible en la línea de tiempo del
+  // contacto y/o del deal (en HubSpot: archivo privado + nota que lo adjunta).
+  // Opcional: el CRM nativo no tiene almacenamiento de archivos.
+  attachFile?(input: AttachFileInput): Promise<AttachFileResult>;
 }
+
+export type AttachFileInput = {
+  contactId?: string;
+  dealId?: string;
+  fileName: string;
+  mimeType: string;
+  data: Buffer;
+  // Texto de la nota que acompaña al archivo.
+  note: string;
+};
+
+export type AttachFileResult = { fileId: string; noteId: string };
