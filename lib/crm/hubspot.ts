@@ -656,6 +656,9 @@ export class HubSpotAdapter implements CrmAdapter {
       dealstage: stageId,
     };
     if (input.amount !== undefined) properties.amount = String(input.amount);
+    // Propietario = el comercial del tenant (igual que en contactos y tareas):
+    // sin él, el negocio no sale en "Mis negocios" ni en reportes por dueño.
+    if (this.ownerId) properties.hubspot_owner_id = this.ownerId;
 
     // Asociar la empresa primaria del contacto al deal, para que cualquier
     // actividad futura (tareas, notas) pueda propagarse a la timeline de la
