@@ -712,7 +712,9 @@ export class HubSpotAdapter implements CrmAdapter {
   // Sube el archivo a HubSpot Files (privado) y crea una nota que lo adjunta,
   // asociada al contacto y/o deal. Así el comercial lo encuentra en la línea
   // de tiempo y puede adjuntarlo al correo desde HubSpot ("Adjuntar" → archivos
-  // de HubSpot). Requiere el scope `files` en el token del tenant (sin él,
+  // de HubSpot). Requiere el scope `files.write` en el token del tenant
+  // (HubSpot ya no tiene un `files` único; los de búsqueda piden además
+  // `files.ui_hidden.read`, que aquí no se usa). Sin él,
   // HubSpot responde 403 y el error sube al llamador; no hay éxito simulado
   // porque el comercial necesita saber que el archivo NO quedó en el CRM).
   async attachFile(input: AttachFileInput): Promise<AttachFileResult> {

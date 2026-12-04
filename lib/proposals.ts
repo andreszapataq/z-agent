@@ -236,7 +236,7 @@ export async function deliverProposal(args: {
       console.error("[proposals] attachFile falló:", safeError(err));
       crmStatus =
         status === 403
-          ? "no se adjuntó en HubSpot: a la llave de HubSpot le falta el permiso de archivos (files)"
+          ? "no se adjuntó en HubSpot: a la llave de HubSpot le falta el permiso de archivos (files.write)"
           : `no se adjuntó en HubSpot: ${message}`;
     }
   }

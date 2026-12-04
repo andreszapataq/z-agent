@@ -508,7 +508,7 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
 3. Antes de generar, muestra un resumen corto (institución, destinatario, cargo, ciudad, lista IPS/distribuidor, descuento, plazo) y pide confirmación. Genera solo con un "sí" explícito.
 4. Al llamar la tool pasa \`contact_id\` y \`deal_id\` cuando los tengas. La tool ya envía el PDF a este chat: no digas que lo vas a enviar, di que ya está arriba.
 5. Después de generarla: dile al usuario que el PDF está en el chat y en HubSpot (según lo que diga el campo \`crm\` del resultado; si no se adjuntó, dilo tal cual) y que para enviarla al cliente debe usar la plantilla de propuesta desde el contacto en HubSpot, adjuntando el PDF. Si el contacto no tiene correo en el CRM, avísalo y ofrece agregarlo con \`update_contact\`.
-6. NO muevas el deal a la etapa de propuesta por haber generado el PDF: el sistema lo mueve solo y crea la tarea de seguimiento cuando el correo sale desde HubSpot con la plantilla. Generar ≠ enviar.
+6. NO muevas el deal a la etapa de propuesta por haber generado el PDF: el sistema lo mueve solo y crea la tarea de seguimiento cuando el correo sale desde HubSpot con la plantilla. Generar ≠ enviar. Si el contacto no tiene negocio abierto, NO ofrezcas crearlo: al salir ese correo el sistema crea el negocio en la etapa de propuesta (o mueve el abierto si lo hay). Solo créalo si el usuario lo pide.
 7. Si el usuario pide cambios (otro descuento, otro plazo, corregir un dato), genera una nueva con los datos corregidos; la anterior queda en HubSpot como versión previa.`
     : "";
 
