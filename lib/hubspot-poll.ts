@@ -89,7 +89,7 @@ async function syncTenantEmails(tenant: Tenant): Promise<{ synced: number; deals
         ],
       },
     ],
-    properties: ["hs_template_id", "hs_email_subject", "hs_timestamp", "hs_email_direction"],
+    properties: ["hs_template_id", "hs_email_subject", "hs_timestamp", "hs_email_direction", "hubspot_owner_id"],
     limit: 50,
   });
 
@@ -208,10 +208,14 @@ async function syncTenantEmails(tenant: Tenant): Promise<{ synced: number; deals
         });
       }
 
+      // Propietario: quien envió el correo; si HubSpot no lo trae, el
+      // comercial del tenant (como en contactos y tareas).
+      const ownerId = email.properties.hubspot_owner_id || tenant.hubspot_owner_id || undefined;
       const created = await client.post("/crm/v3/objects/deals", {
         properties: {
           dealname: dealName,
           dealstage: targetStage,
+          ...(ownerId ? { hubspot_owner_id: ownerId } : {}),
         },
         associations: dealAssociations,
       });
