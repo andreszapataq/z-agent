@@ -20,6 +20,10 @@ export type Contact = {
   jobtitle?: string;
   especialidad?: string;
   city?: string;
+  // De la empresa asociada (solo CRMs con objeto Empresa): su «Tipo» en
+  // español (p. ej. "Revendedor") y su "Ciudad - Departamento".
+  companyType?: string;
+  companyLocation?: string;
 };
 
 // Datos para crear un contacto. Las reglas de formato (teléfonos, nombres,
@@ -78,6 +82,10 @@ export type Company = {
   name: string;
   domain?: string;
   city?: string;
+  // Departamento (State/Region en HubSpot).
+  state?: string;
+  // «Tipo» de la empresa en español (ver companyTypeLabel).
+  type?: string;
   parentName?: string;
 };
 

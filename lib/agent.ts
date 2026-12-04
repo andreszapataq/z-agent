@@ -78,7 +78,7 @@ const FUNCTION_DEFS: FunctionDef[] = [
     function: {
       name: "search_contact",
       description:
-        "Busca contactos en el CRM por nombre, apellido, correo, empresa o número de teléfono (celular o fijo, en cualquier formato). Devuelve nombre, cargo, especialidad, empresa asociada (con su id), ciudad, celular (`mobile`), fijo (`phone`) y correo.",
+        "Busca contactos en el CRM por nombre, apellido, correo, empresa o número de teléfono (celular o fijo, en cualquier formato). Devuelve nombre, cargo, especialidad, empresa asociada (con su id, su tipo en `companyType` y su 'Ciudad - Departamento' en `companyLocation`), ciudad, celular (`mobile`), fijo (`phone`) y correo.",
       parameters: {
         type: "object",
         properties: {
@@ -93,7 +93,7 @@ const FUNCTION_DEFS: FunctionDef[] = [
     function: {
       name: "search_company",
       description:
-        "Verifica si una o varias EMPRESAS (compañías/cuentas) ya existen en el CRM. Pasa TODOS los nombres en un solo llamado — la tool los busca en paralelo. Úsalo siempre que el usuario pregunte qué empresas existen, cuáles faltan por crear, o si una empresa está registrada. NO uses search_contact para esto: las empresas son un objeto distinto de los contactos. Cada resultado trae `status` y los `matches` encontrados, cada uno con su `id` (úsalo como company_id) y su ciudad.",
+        "Verifica si una o varias EMPRESAS (compañías/cuentas) ya existen en el CRM. Pasa TODOS los nombres en un solo llamado — la tool los busca en paralelo. Úsalo siempre que el usuario pregunte qué empresas existen, cuáles faltan por crear, o si una empresa está registrada. NO uses search_contact para esto: las empresas son un objeto distinto de los contactos. Cada resultado trae `status` y los `matches` encontrados, cada uno con su `id` (úsalo como company_id), su ciudad, su departamento (`state`) y su tipo (`type`).",
       parameters: {
         type: "object",
         properties: {
@@ -361,11 +361,11 @@ const FUNCTION_DEFS: FunctionDef[] = [
           contact_name: { type: "string", description: "Destinatario con tratamiento si aplica (ej. 'Dra. Ana Gómez', 'Sr. Juan Pérez')." },
           contact_role: { type: "string", description: "Cargo del destinatario (ej. 'Jefe de Compras')." },
           city: { type: "string", description: "Ciudad - Departamento (ej. 'Popayán - Cauca')." },
-          discount: { type: "number", description: "Porcentaje de descuento, de 0 a 50. Debe darlo el usuario." },
+          discount: { type: "number", description: "Porcentaje de descuento, de 0 a 50: el que dio el usuario o el valor por defecto del cliente, confirmado en el resumen." },
           payment_terms: {
             type: "string",
             enum: ["30", "60", "90", "contado"],
-            description: "Condición de pago: 30, 60 o 90 días, o contado. Debe darla el usuario.",
+            description: "Condición de pago: 30, 60 o 90 días, o contado: la que dio el usuario o la por defecto del cliente, confirmada en el resumen.",
           },
           contact_id: { type: "string", description: "ID del contacto en el CRM (de search_contact), para adjuntar el PDF." },
           deal_id: { type: "string", description: "ID del deal (de search_deal), si existe, para adjuntar el PDF." },
@@ -503,9 +503,13 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
 
   const proposalContext = proposalsEnabled(tenant)
     ? `\n\n📄 REGLA DE PROPUESTAS ECONÓMICAS: cuando el usuario pida generar/hacer/preparar una propuesta económica o cotización para un cliente, usa \`generate_proposal\`. Flujo:
-1. Identifica al destinatario con \`search_contact\` (trae id, empresa, cargo, ciudad y correo) y busca su negocio con \`search_deal\` para tener \`deal_id\` si existe. Si el contacto no está en el CRM, ofrece crearlo antes (el comercial necesita el contacto con correo en HubSpot para enviarle la propuesta).
-2. Reúne TODOS los datos: tipo de cliente (IPS = clínica/hospital/IPS; distribuidor), institución, destinatario (con tratamiento: Dr./Dra./Sr./Sra.), cargo, ciudad - departamento, % de descuento (0 a 50) y condición de pago (30, 60, 90 días o contado). Usa lo que trajo el CRM y pide solo lo que falte, todo en UN mensaje. NUNCA asumas el descuento ni la condición de pago: son decisiones comerciales, pídelos siempre si el usuario no los dio en esta conversación. Si el tipo de cliente no es obvio por el nombre de la institución, pregúntalo.
-3. Antes de generar, muestra un resumen corto (institución, destinatario, cargo, ciudad, lista IPS/distribuidor, descuento, plazo) y pide confirmación. Genera solo con un "sí" explícito.
+1. Identifica al destinatario con \`search_contact\` (trae id, empresa con su tipo \`companyType\` y su \`companyLocation\` = "Ciudad - Departamento", cargo y correo) y busca su negocio con \`search_deal\` para tener \`deal_id\` si existe. Si el contacto no está en el CRM, ofrece crearlo antes (el comercial necesita el contacto con correo en HubSpot para enviarle la propuesta).
+2. Reúne TODOS los datos: tipo de cliente (lista IPS o distribuidor), institución, destinatario (con tratamiento: Dr./Dra./Sr./Sra.), cargo, ciudad - departamento, % de descuento (0 a 50) y condición de pago (30, 60, 90 días o contado). Lo que traiga el CRM (institución = nombre de la empresa, cargo, ubicación) úsalo tal cual, sin preguntar por ello aunque te parezca atípico: el usuario lo revisa en el resumen del paso 3. Pide solo lo que de verdad falte, todo en UN mensaje. Cómo completar cada dato:
+   - Tipo de cliente: si \`companyType\` es "Revendedor", es distribuidor. Si el nombre de la institución es de clínica, hospital, IPS, centro médico o similar, es IPS. Si no se puede saber así, pregúntalo.
+   - Ciudad - departamento: usa \`companyLocation\`. Si solo tienes la ciudad, completa tú el departamento (Colombia); queda a la vista en el resumen.
+   - Tratamiento: si el usuario no lo dio, propón uno (Dr./Dra. si es médico; si no, Sr./Sra. según el nombre) y ponlo en el resumen.
+   - Descuento y condición de pago: usa los que el usuario dio en esta conversación. Si no los dio y las instrucciones del cliente definen valores por defecto, úsalos y márcalos en el resumen como "(por defecto)" para que pueda cambiarlos. Si no hay valores por defecto, pídelos: NUNCA inventes un descuento ni un plazo, son decisiones comerciales.
+3. Antes de generar, muestra un resumen corto (institución, destinatario, cargo, ciudad, lista IPS/distribuidor, descuento, plazo) y pide confirmación. Si no falta nada, tu primera respuesta es directamente este resumen. Genera solo con un "sí" explícito.
 4. Al llamar la tool pasa \`contact_id\` y \`deal_id\` cuando los tengas. La tool ya envía el PDF a este chat: no digas que lo vas a enviar, di que ya está arriba.
 5. Después de generarla: dile al usuario que el PDF está en el chat y en HubSpot (según lo que diga el campo \`crm\` del resultado; si no se adjuntó, dilo tal cual) y que para enviarla al cliente debe usar la plantilla de propuesta desde el contacto en HubSpot, adjuntando el PDF. Si el contacto no tiene correo en el CRM, avísalo y ofrece agregarlo con \`update_contact\`.
 6. NO muevas el deal a la etapa de propuesta por haber generado el PDF: el sistema lo mueve solo y crea la tarea de seguimiento cuando el correo sale desde HubSpot con la plantilla. Generar ≠ enviar. Si el contacto no tiene negocio abierto, NO ofrezcas crearlo: al salir ese correo el sistema crea el negocio en la etapa de propuesta (o mueve el abierto si lo hay). Solo créalo si el usuario lo pide.
