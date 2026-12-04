@@ -21,6 +21,8 @@ import {
   ValidationError,
   cleanCompanyName,
   cleanPersonName,
+  companyTypeLabel,
+  formatLocation,
   normalizeCity,
   normalizeDomain,
   normalizeEmail,
@@ -67,6 +69,9 @@ const CONTACT_PROPS = [
   "city",
   "associatedcompanyid",
 ];
+
+// `state` = departamento; `type` = «Tipo» (Revendedor = distribuidor en QNA).
+const COMPANY_PROPS = ["name", "city", "domain", "state", "type"];
 
 // Cache in-memory de pipelines por token. TTL corto porque corre en serverless
 // (cada instancia warm reaprovecha; cold start refetchea). Evita pegarle a
@@ -186,8 +191,22 @@ export class HubSpotAdapter implements CrmAdapter {
         jobtitle: p.jobtitle || undefined,
         especialidad: p.especialidad || undefined,
         city: p.city || comp?.city || undefined,
+        companyType: comp?.type,
+        companyLocation: comp ? formatLocation(comp.city, comp.state) : undefined,
       };
     });
+  }
+
+  private static toCompany(c: HubSpotObject): Company {
+    const p: HubSpotProps = c.properties || {};
+    return {
+      id: c.id,
+      name: p.name || "(sin nombre)",
+      domain: p.domain || undefined,
+      city: p.city || undefined,
+      state: p.state || undefined,
+      type: companyTypeLabel(p.type || undefined),
+    };
   }
 
   private async readCompanies(ids: string[]): Promise<Map<string, Company>> {
@@ -195,16 +214,11 @@ export class HubSpotAdapter implements CrmAdapter {
     if (ids.length === 0) return out;
     try {
       const res = await this.client.post("/crm/v3/objects/companies/batch/read", {
-        properties: ["name", "city", "domain"],
+        properties: COMPANY_PROPS,
         inputs: ids.slice(0, 100).map((id) => ({ id })),
       });
       for (const c of res.data.results || []) {
-        out.set(c.id, {
-          id: c.id,
-          name: c.properties?.name || "(sin nombre)",
-          city: c.properties?.city || undefined,
-          domain: c.properties?.domain || undefined,
-        });
+        out.set(c.id, HubSpotAdapter.toCompany(c));
       }
     } catch (err) {
       const e = err as HttpErrorLike;
@@ -249,15 +263,10 @@ export class HubSpotAdapter implements CrmAdapter {
         try {
           const res = await this.client.post<HubSpotResults<HubSpotObject>>("/crm/v3/objects/companies/search", {
             query,
-            properties: ["name", "domain", "city"],
+            properties: COMPANY_PROPS,
             limit: 5,
           });
-          return (res.data.results || []).map((c) => ({
-            id: c.id,
-            name: c.properties?.name || "(sin nombre)",
-            domain: c.properties?.domain || undefined,
-            city: c.properties?.city || undefined,
-          }));
+          return (res.data.results || []).map((c) => HubSpotAdapter.toCompany(c));
         } catch (err) {
           const e = err as HttpErrorLike;
           const status = e?.response?.status;

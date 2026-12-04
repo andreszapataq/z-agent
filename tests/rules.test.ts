@@ -4,6 +4,7 @@ import crypto from "crypto";
 import {
   parsePhone, routePhones, phoneSearchKey, cleanPersonName, normalizeCity,
   normalizeEspecialidad, normalizeEmail, cleanCompanyName, normalizeDomain, ValidationError,
+  formatLocation, companyTypeLabel,
 } from "../lib/crm/contact-rules";
 import { formatSharedContacts } from "../lib/inbound";
 import { apiBase, authHeaders, credsFromTenant, isKapsoHost, verifyKapsoSignature, verifyMetaSignature } from "../lib/whatsapp";
@@ -18,6 +19,22 @@ test("celulares y fijos", () => {
   assert.throws(() => parsePhone("4446152"), ValidationError);
   assert.throws(() => parsePhone("310 123 456"), ValidationError);
   assert.throws(() => parsePhone("3101234567 ext 4"), ValidationError);
+});
+
+test("ubicación de la empresa como «Ciudad - Departamento»", () => {
+  assert.equal(formatLocation("Cali", "Valle del Cauca"), "Cali - Valle del Cauca");
+  assert.equal(formatLocation(" Popayán ", "Cauca"), "Popayán - Cauca");
+  assert.equal(formatLocation("Neiva - Huila", "Huila"), "Neiva - Huila"); // ya lo trae
+  assert.equal(formatLocation("Bogota", "Bogotá D.C."), "Bogotá D.C.");
+  assert.equal(formatLocation("Pasto", undefined), "Pasto");
+  assert.equal(formatLocation(undefined, "Nariño"), undefined);
+});
+
+test("tipo de empresa de HubSpot en español", () => {
+  assert.equal(companyTypeLabel("RESELLER"), "Revendedor");
+  assert.equal(companyTypeLabel("VENDOR"), "Proveedor");
+  assert.equal(companyTypeLabel("CUSTOM_X"), "CUSTOM_X");
+  assert.equal(companyTypeLabel(undefined), undefined);
 });
 
 test("reparto Móvil / Teléfono sin importar el campo", () => {

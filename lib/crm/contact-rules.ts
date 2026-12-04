@@ -189,6 +189,35 @@ export function normalizeCity(raw?: string): string | undefined {
   return letters === letters.toLowerCase() || letters === letters.toUpperCase() ? smartTitleCase(s) : s;
 }
 
+// "Ciudad - Departamento" a partir de los campos City y State/Region de la
+// empresa (formato de la carta de propuesta). Si la ciudad ya trae el
+// departamento, o no hay departamento, se devuelve la ciudad sola.
+export function formatLocation(city?: string, state?: string): string | undefined {
+  const c = city?.replace(/\s+/g, " ").trim();
+  const s = state?.replace(/\s+/g, " ").trim();
+  if (!c) return undefined;
+  if (!s) return c;
+  const plain = (v: string) => stripAccents(v).toLowerCase();
+  if (plain(c).includes(plain(s))) return c;
+  if (plain(s).includes(plain(c))) return s; // "Bogotá" + "Bogotá D.C."
+  return `${c} - ${s}`;
+}
+
+// Etiquetas en español de la propiedad «Tipo» (`type`) de las empresas de
+// HubSpot. En QNA, «Revendedor» marca a los distribuidores.
+const COMPANY_TYPE_LABELS: Record<string, string> = {
+  PROSPECT: "Prospecto",
+  PARTNER: "Socio",
+  RESELLER: "Revendedor",
+  VENDOR: "Proveedor",
+  OTHER: "Otro",
+};
+
+export function companyTypeLabel(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  return COMPANY_TYPE_LABELS[raw] || raw;
+}
+
 // ------------------------------------------------------------
 // Especialidad
 // ------------------------------------------------------------
