@@ -13,6 +13,7 @@ import {
   CreateContactResult,
   Deal,
   DealStage,
+  PipelineSummary,
   StageInfo,
   TaskItem,
   TaskPriority,
@@ -41,6 +42,7 @@ import type {
   HubSpotFilter,
   HubSpotFilterGroup,
   HubSpotObject,
+  HubSpotPipeline,
   HubSpotProps,
   HubSpotResults,
 } from "./hubspot-types";
@@ -245,6 +247,53 @@ export class HubSpotAdapter implements CrmAdapter {
     throw new Error("rate limit (429) tras reintentos");
   }
 
+  // Cuenta los negocios de cada etapa del pipeline del tenant (el que contiene
+  // las etapas de su stage_map). Una búsqueda con limit 1 por etapa: HubSpot
+  // devuelve el `total`. Concurrencia 3 por el tope de las búsquedas.
+  async pipelineSummary(): Promise<PipelineSummary> {
+    const res = await this.client.get<{ results?: HubSpotPipeline[] }>("/crm/v3/pipelines/deals");
+    const pipelines = res.data.results || [];
+    const mapped = new Set(Object.values(this.stageMap));
+    const pipeline =
+      pipelines.find((p) => (p.stages || []).some((st) => st.id === this.stageMap["propuesta"])) ||
+      pipelines.find((p) => (p.stages || []).some((st) => mapped.has(st.id))) ||
+      pipelines[0];
+    if (!pipeline) throw new Error("la cuenta de HubSpot no tiene pipelines de negocios");
+
+    const slugById = new Map(Object.entries(this.stageMap).map(([slug, id]) => [id, slug as DealStage]));
+    const stages = [...(pipeline.stages || [])].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+
+    const counts: number[] = new Array(stages.length);
+    let cursor = 0;
+    const worker = async () => {
+      while (true) {
+        const i = cursor++;
+        if (i >= stages.length) break;
+        const filters: HubSpotFilter[] = [
+          { propertyName: "pipeline", operator: "EQ", value: pipeline.id },
+          { propertyName: "dealstage", operator: "EQ", value: stages[i].id },
+        ];
+        const res = await this.searchWithRetry("/crm/v3/objects/deals/search", {
+          filterGroups: [{ filters }],
+          properties: ["dealname"],
+          limit: 1,
+        });
+        counts[i] = res.data.total ?? 0;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, stages.length) }, worker));
+
+    const rows = stages.map((st, i) => ({
+      label: st.label,
+      slug: slugById.get(st.id),
+      count: counts[i],
+      closed: String(st.metadata?.isClosed) === "true",
+    }));
+    const total = rows.reduce((n, r) => n + r.count, 0);
+    const open = rows.filter((r) => !r.closed).reduce((n, r) => n + r.count, 0);
+    return { pipeline: pipeline.label, stages: rows, total, open };
+  }
+
   // Verifica una lista de empresas contra el objeto Company de HubSpot (NO el
   // campo de texto `company` del contacto). Un solo llamado del agente cubre N
   // empresas para no agotar el loop de iteraciones.
@@ -259,27 +308,8 @@ export class HubSpotAdapter implements CrmAdapter {
     // Una búsqueda contra companies con reintento ante 429. Devuelve los
     // candidatos crudos (o lanza para que el caller decida el estado).
     const rawSearch = async (query: string): Promise<Company[]> => {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const res = await this.client.post<HubSpotResults<HubSpotObject>>("/crm/v3/objects/companies/search", {
-            query,
-            properties: COMPANY_PROPS,
-            limit: 5,
-          });
-          return (res.data.results || []).map((c) => HubSpotAdapter.toCompany(c));
-        } catch (err) {
-          const e = err as HttpErrorLike;
-          const status = e?.response?.status;
-          // Reintentamos solo ante rate limit; respetamos Retry-After si viene.
-          if (status === 429 && attempt < 2) {
-            const retryAfter = Number(e?.response?.headers?.["retry-after"]) || attempt + 1;
-            await new Promise((r) => setTimeout(r, retryAfter * 1000));
-            continue;
-          }
-          throw err;
-        }
-      }
-      throw new Error("rate limit (429) tras reintentos");
+      const res = await this.searchWithRetry("/crm/v3/objects/companies/search", { query, properties: COMPANY_PROPS, limit: 5 });
+      return (res.data.results || []).map((c) => HubSpotAdapter.toCompany(c));
     };
 
     const searchOne = async (name: string): Promise<CompanySearchResult> => {

@@ -92,3 +92,22 @@ test("summarizeTool resume generate_proposal con archivo y estado del CRM", () =
   assert.match(line, /Propuesta\.pdf/);
   assert.match(line, /adjunta en HubSpot/);
 });
+
+test("summarizeTool resume pipeline_summary con el conteo por etapa", () => {
+  const line = summarizeTool(
+    "pipeline_summary",
+    {},
+    JSON.stringify({
+      pipeline: "Pipeline de ventas",
+      stages: [
+        { label: "Nuevo contacto", count: 120, closed: false },
+        { label: "Propuesta económica enviada", count: 63, closed: false },
+        { label: "Perdido", count: 9, closed: true },
+      ],
+      total: 192,
+      open: 183,
+    }),
+    false
+  );
+  assert.equal(line, "pipeline_summary → Nuevo contacto: 120, Propuesta económica enviada: 63, Perdido: 9; abiertos: 183");
+});

@@ -90,6 +90,11 @@ export function summarizeTool(
       const d = data as { file_name?: string; crm?: string } | null;
       return `generate_proposal(${short(String(input?.institution ?? ""), 40)}, ${input?.discount}%, ${input?.payment_terms}) → PDF enviado al chat: ${d?.file_name ?? "?"}; CRM: ${short(String(d?.crm ?? "?"), 80)}`;
     }
+    case "pipeline_summary": {
+      const d = data as { stages?: Array<{ label: string; count: number }>; open?: number } | null;
+      const parts = (d?.stages || []).map((st) => `${st.label}: ${st.count}`).join(", ");
+      return `pipeline_summary → ${parts}; abiertos: ${d?.open ?? "?"}`;
+    }
     default:
       return `${name} → ${short(typeof data === "string" ? data : JSON.stringify(data))}`;
   }
