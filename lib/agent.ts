@@ -320,6 +320,15 @@ const FUNCTION_DEFS: FunctionDef[] = [
   {
     type: "function",
     function: {
+      name: "pipeline_summary",
+      description:
+        "Cuenta cuántos negocios hay en cada etapa del pipeline, más el total y los abiertos (sin ganados ni perdidos), en una sola llamada. Úsalo para preguntas de conteo o estado general: '¿cuántos tengo en propuesta?', '¿cómo va el pipeline?', '¿cuántos negocios abiertos hay?'. No cuenta correos, contactos, empresas ni montos.",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_tasks",
       description:
         "Lista las tareas pendientes del comercial en un rango de fechas. Úsalo cuando el usuario pida 'mis tareas de hoy', 'tareas de mañana', 'tareas del viernes', 'qué tengo esta semana', etc. Resuelve las fechas relativas usando la FECHA ACTUAL del system prompt y pásalas en formato YYYY-MM-DD. Para un solo día, pasa el mismo valor en from_date y to_date.",
@@ -469,7 +478,7 @@ Nunca declares el estado de una empresa sin que provenga del resultado de \`sear
     `\n\n🧾 HISTORIAL: los turnos anteriores tuyos terminan con un [Registro interno] de las herramientas que ejecutaste en ese turno, con los IDs reales. Úsalo para saber qué ya verificaste o creaste (y para reutilizar esos IDs). No lo copies en tus respuestas, no lo menciones y no te disculpes por turnos anteriores: si un turno no tiene registro, simplemente vuelve a verificar con la tool.`;
 
   const formatContext =
-    `\n\n💬 FORMATO WHATSAPP: negrita con UN asterisco (*así*), nunca dos. Sin títulos con #, sin tablas ni enlaces Markdown. Listas con "•" o "-". Mensajes cortos.`;
+    `\n\n💬 FORMATO WHATSAPP: negrita con UN asterisco (*así*), nunca dos. Sin títulos con #, sin tablas ni enlaces Markdown. Listas con "•" o "-". Mensajes cortos. Nunca menciones al usuario los nombres técnicos de tus herramientas (search_deal, list_tasks, etc.): describe lo que puedes hacer en palabras normales ("buscar el negocio de un cliente").`;
 
   const notesContext =
     `\n\n📝 REGLA DE NOTAS: cuando muevas un deal con un motivo concreto (p.ej. "pidió documentos técnicos", "objetó el precio", "pidió tiempo para decidir"), inmediatamente después del \`move_deal\` llama \`create_note\` describiendo brevemente el motivo. Pasa SIEMPRE ambos identificadores cuando los tengas: \`deal_id\` (del deal que moviste) Y \`contact_id\` (del contacto asociado, que viene en search_deal/search_contact). Así el comercial ve la nota tanto en la timeline del deal como en la del contacto sin importar desde dónde llegue.`;
@@ -500,6 +509,8 @@ Nunca declares el estado de una empresa sin que provenga del resultado de \`sear
 IMPORTANTE — "pendiente" NO significa "de hoy". Una tarea pendiente es cualquiera no completada, sin importar su fecha (incluidas las VENCIDAS de días pasados). Cuando el usuario pida sus tareas SIN indicar un día concreto — "tareas pendientes", "mis tareas", "qué tengo pendiente", "todas las tareas", "qué tengo por hacer" — NO limites el rango a hoy. Usa un rango amplio: from_date = fecha actual − 30 días, to_date = fecha actual + 30 días. Así capturas vencidas + hoy + próximas. Solo restringe el rango cuando el usuario nombre un día/periodo específico.
 
 Al responder, agrupa las tareas por estado temporal y preséntalas en este orden: primero las VENCIDAS (fecha anterior a hoy), luego las de HOY, luego las PRÓXIMAS (fecha futura). Muestra cada tarea con título, fecha (y hora si la hay) y el deal/contacto asociado. Si no hay tareas en el rango, dilo claramente.`;
+
+  const pipelineContext = `\n\n📈 RESUMEN DEL PIPELINE: para preguntas de cuántos negocios hay por etapa, en una etapa o en total, usa \`pipeline_summary\` (una sola llamada trae todas las etapas; no busques negocio por negocio). Responde con las cifras exactas, en el orden del pipeline y en pocas líneas (p. ej. "• Propuesta económica enviada: 63"), más el total de abiertos. Cuenta negocios, no clientes: si el usuario habla de "clientes con propuesta", responde con los negocios en la etapa de propuesta y dilo así. Si pregunta a cuántos les "falta" la propuesta, responde con los negocios abiertos en las etapas anteriores a la de propuesta y aclara ese criterio en una frase. Lo que esta herramienta no cuenta (correos enviados, contactos, empresas, montos, fechas) dilo en una frase, sin inventar cifras, y sugiere verlo en HubSpot.`;
 
   const proposalContext = proposalsEnabled(tenant)
     ? `\n\n📄 REGLA DE PROPUESTAS ECONÓMICAS: cuando el usuario pida generar/hacer/preparar una propuesta económica o cotización para un cliente, usa \`generate_proposal\`. Flujo:
@@ -556,6 +567,7 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
     appointmentContext +
     listTasksContext +
     completeTaskContext +
+    pipelineContext +
     proposalContext;
   const dynamicSystem = (dateContext + recentTasksContext).trim();
 
@@ -703,6 +715,9 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
                 city: input.city,
               })
             );
+            break;
+          case "pipeline_summary":
+            toolResult = JSON.stringify(await crm.pipelineSummary());
             break;
           case "create_company":
             toolResult = JSON.stringify(

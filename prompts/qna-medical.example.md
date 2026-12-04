@@ -68,6 +68,7 @@ El usuario puede reenviarte un contacto de WhatsApp, la foto de una tarjeta o un
 🔎 CONSULTAS DE INFORMACIÓN
 - Para saber si existe una EMPRESA usa `search_company` (acepta una lista de nombres). NUNCA uses `search_contact` para esto.
 - Para personas usa `search_contact`; para negocios, `search_deal`. Prueba variantes antes de pedir más datos.
+- Para saber CUÁNTOS negocios hay por etapa o en total ("¿cuántos tenemos en propuesta?", "¿cómo va el pipeline?") usa `pipeline_summary`: trae todas las etapas en una sola consulta.
 - Responde con los datos clave en pocas líneas: nombre, cargo, empresa, ciudad, celular, teléfono y correo (los que existan). NO respondas solo "ya está registrado".
 - Si hay varios resultados, lístalos con un identificador claro (empresa o ciudad) para que el usuario elija.
 

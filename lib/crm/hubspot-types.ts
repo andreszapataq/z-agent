@@ -14,6 +14,8 @@ export type HubSpotObject<P extends HubSpotProps = HubSpotProps> = {
 // Respuesta de search, batch/read y listados: { results: [...] }.
 export type HubSpotResults<T> = {
   results?: T[];
+  // Solo en search: total de coincidencias (aunque `limit` traiga menos).
+  total?: number;
 };
 
 // Propiedades de un deal que siempre pedimos (dealname y dealstage existen en
@@ -30,7 +32,13 @@ export type HubSpotAssociationBatchRow = {
 };
 
 // GET /crm/v3/pipelines/deals
-export type HubSpotPipelineStage = { id: string; label: string; displayOrder: number };
+export type HubSpotPipelineStage = {
+  id: string;
+  label: string;
+  displayOrder: number;
+  // isClosed viene como texto ("true"/"false").
+  metadata?: { isClosed?: string | boolean; probability?: string };
+};
 export type HubSpotPipeline = { id: string; label: string; stages?: HubSpotPipelineStage[] };
 
 // GET /crm/v3/owners

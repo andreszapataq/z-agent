@@ -11,6 +11,7 @@ import {
   CreateContactResult,
   Deal,
   DealStage,
+  PipelineSummary,
   StageInfo,
   TaskItem,
   TaskPriority,
@@ -342,5 +343,29 @@ export class NativeAdapter implements CrmAdapter {
 
   async listStages(): Promise<StageInfo[]> {
     return NATIVE_STAGE_LABELS.map((s, i) => ({ ...s, displayOrder: i }));
+  }
+
+  async pipelineSummary(): Promise<PipelineSummary> {
+    // Un conteo por etapa (head: true no trae filas, solo el total), para no
+    // toparse con el límite de filas por consulta de Supabase.
+    const stages = await Promise.all(
+      NATIVE_STAGE_LABELS.map(async (st) => {
+        const { count, error } = await this.supabase
+          .from("deals")
+          .select("id", { count: "exact", head: true })
+          .eq("tenant_id", this.tenantId)
+          .eq("stage", st.slug);
+        if (error) throw error;
+        return {
+          label: st.label,
+          slug: st.slug,
+          count: count || 0,
+          closed: st.slug === "cierre" || st.slug === "perdido",
+        };
+      })
+    );
+    const total = stages.reduce((n, r) => n + r.count, 0);
+    const open = stages.filter((r) => !r.closed).reduce((n, r) => n + r.count, 0);
+    return { pipeline: "Pipeline", stages, total, open };
   }
 }

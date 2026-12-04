@@ -119,6 +119,15 @@ export type StageInfo = {
   displayOrder?: number;
 };
 
+// Conteo de negocios por etapa del pipeline del tenant (resumen del pipeline).
+export type PipelineSummary = {
+  pipeline: string;
+  stages: Array<{ label: string; slug?: DealStage; count: number; closed: boolean }>;
+  total: number;
+  // Negocios en etapas abiertas (sin ganados ni perdidos).
+  open: number;
+};
+
 export type TaskItem = {
   id: string;
   title: string;
@@ -156,6 +165,8 @@ export interface CrmAdapter {
   }): Promise<TaskItem[]>;
   completeTask(taskId: string): Promise<string>;
   listStages(): Promise<StageInfo[]>;
+  // Cuántos negocios hay en cada etapa del pipeline del tenant.
+  pipelineSummary(): Promise<PipelineSummary>;
   // Guarda un archivo en el CRM y lo deja visible en la línea de tiempo del
   // contacto y/o del deal (en HubSpot: archivo privado + nota que lo adjunta).
   // Opcional: el CRM nativo no tiene almacenamiento de archivos.
