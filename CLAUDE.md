@@ -9,7 +9,11 @@ npm run dev      # Start dev server (http://localhost:3000 → redirects to /adm
 npm run build    # Production build
 npm run start    # Run production build locally
 npm run lint     # ESLint
-npm test         # Unit tests (node:test + tsx) for contact rules, inbound parsing and the WhatsApp channel
+npm test         # Unit tests (node:test + tsx): contact rules, inbound parsing, WhatsApp channel, outbound channel flows
+
+# Operator scripts (read .env.local; never print tokens)
+node --env-file=.env.local --import tsx scripts/verify-hubspot-task-update.ts <tenant-id> <task-id>   # can the HubSpot key PATCH a task? (restores it)
+node --env-file=.env.local --import tsx scripts/backfill-followups.ts <tenant-id> [--apply]          # register open follow-up tasks in wa_followups
 ```
 
 ## Architecture
@@ -27,6 +31,8 @@ WhatsApp user → Meta API (directo, o Kapso reenviando el payload de Meta) → 
   → CrmAdapter methods        (HubSpot or native Supabase)
   → sendWhatsAppMessage()     (reply via Meta Graph API or Kapso proxy, per tenant.whatsapp_provider)
 ```
+
+This is the **agent number**. A tenant may also have a second, **outbound-only** number (the commercial's own WhatsApp) — see [Two numbers](#two-numbers-agent-and-outbound-channel-liboutbound). Events from that number never reach `processMessage`: `/api/webhook` drops any `phone_number_id` that belongs to an outbound channel.
 
 The webhook responds 200 immediately and processes async (`processIncomingMessage` is fire-and-forget). Only messages from `tenant.owner_number` or one of `tenant.authorized_numbers` are processed (`isAuthorizedSender` in `lib/authorized.ts`). The owner is the main number and the only one that gets the daily digest; authorized numbers (an admin testing, a sales assistant) talk to the agent the same way, each with its own conversation memory (memory is keyed by phone).
 
@@ -97,10 +103,10 @@ Single shared secret stored in `ADMIN_SECRET`. The login page POSTs to `/api/adm
 
 ### Proposal follow-up (HubSpot task only)
 
-When a HubSpot deal enters the configured proposal stage (or when `pollProposalEmails` syncs an email sent with the proposal template), the cron creates a follow-up **HubSpot task** for the commercial. **No WhatsApp message is sent per deal** — that role is covered by the consolidated [daily digest](#daily-task-digest-proactive-whatsapp). Sending one push per proposal proved noisy (50+ per day) and unreliable (24h WhatsApp service window often closed over weekends; Meta's Cloud API accepts the request with 2xx then silently fails delivery via a status webhook).
+When a HubSpot deal enters the configured proposal stage (or when `pollProposalEmails` syncs an email sent with the proposal template), the cron creates a follow-up **HubSpot task** for the commercial. **No WhatsApp message is sent to the commercial per deal** — that role is covered by the consolidated [daily digest](#daily-task-digest-proactive-whatsapp). Sending one push per proposal proved noisy (50+ per day) and unreliable (24h WhatsApp service window often closed over weekends; Meta's Cloud API accepts the request with 2xx then silently fails delivery via a status webhook). The WhatsApp **to the client** can be automated per tenant through the outbound channel (flow 1 below), which completes this same task.
 
 - **Trigger**: `/api/cron/check-deals` runs at 12:00 UTC daily (= 7am Bogotá). It runs **before** the daily digest (8am Bogotá) so the newly-created tasks are visible in the same morning's digest. Two stages inside: `pollProposalEmails` → `pollProposalNotifications` (in `lib/hubspot-poll.ts`).
-- **Task shape**: title `Enviar WhatsApp de seguimiento a {firstname} de {company} ({phone}) — {deal label}`. Due **today 09:00 Bogotá** — i.e. ~2 hours after the cron run. Since the cron only picks up emails sent _before_ today's 7am scan, "today" from the cron's perspective is "next day" from the email's perspective (≥16h of review time for the client in the typical 9am–6pm proposal-send window).
+- **Task shape**: title `Enviar WhatsApp de seguimiento a {firstname} de {company} ({phone}) — {deal label}`, where `{phone}` is the contact's **mobile** (`mobilephone`, or `phone` when it holds a +573… mobile — old contacts) or `(sin teléfono)`; a landline is never used, since the follow-up is a WhatsApp. Due **today 09:00 Bogotá** — i.e. ~2 hours after the cron run. Since the cron only picks up emails sent _before_ today's 7am scan, "today" from the cron's perspective is "next day" from the email's perspective (≥16h of review time for the client in the typical 9am–6pm proposal-send window). Exception: **the Sunday run dates the task Monday** (no follow-ups on Sundays; `followupDueDate` in `lib/outbound/schedule.ts`). If the tenant has an outbound channel, the task's id is also stored in `wa_followups` for the automatic send (see [Two numbers](#two-numbers-agent-and-outbound-channel-liboutbound)); `HubSpotAdapter.createTaskDetailed` returns that id.
 - **Reminder**: `hs_task_reminders` is a **multi-value `enumeration` property** ("The dates when reminders will be sent") set in `HubSpotAdapter.createTask`. It is serialized as a **string of epoch-ms values joined by `;`** (e.g. `"1780322400000;1780405200000"`). A single value (`"1780408800000"`) is the common case and casts fine. The **JSON-array form (`[dueTs]`) is rejected** by HubSpot with `INVALID_DATE` ("Expected to be an epoch timestamp") and 400s the whole task creation — this once broke both chat-created tasks and proposal follow-ups; never reintroduce it. Reminders fire only if the task has an owner. Two reminder shapes:
   - **Normal task / proposal follow-up**: one reminder **at** the due time (`[dueTs]`).
   - **Appointment** (`createTask({ isAppointment: true })`): two reminders **before** the due time — **(1) the evening before at 19:00 Bogotá** and **(2) 1 hour before**. The eve-before reminder is anchored to a fixed clock time on the *previous calendar day* (not a flat `dueTs − 24h`): a 24h-flat offset for a "mañana 11am" appointment lands at *today 11am*, which is usually already past and gets dropped, leaving only one reminder — anchoring to the previous evening guarantees an appointment booked the day before still gets a night-before alert. Computed via epoch math from the appointment day's midnight (`new Date(`${dueDate}T00:00:00-05:00`) − 24h + 19h`); safe because Bogotá is UTC-5 with no DST. Past timestamps are dropped (and if both fall in the past it falls back to `[dueTs]` so the appointment is never left with no alert). Driven by the `is_appointment` param on the `create_task` tool + the `appointmentContext` prompt block (layer 2), which routes "cita/reunión/visita with a specific time" to it and requires a `due_time`. An appointment is still a **Task** (it keeps `hs_task_reminders` + the task queue — the Meetings object has no API reminder field) but is typed `hs_task_type: "MEETING"` instead of `"TODO"` so it reads/filters as a Reunión in HubSpot. The native adapter accepts but ignores `isAppointment` (no native reminder system).
@@ -129,6 +135,32 @@ When `tenant.daily_digest_enabled = true`, the system sends a daily WhatsApp **f
 - **Free-form, not template**: uses `sendWhatsAppMessage()` (text). Requires the 24h WhatsApp customer-service window to be open on the owner's number. If Meta returns out-of-window error, logs `daily_digest_failed` and continues — no fallback template is configured.
 - **Auth**: cron endpoint requires `Authorization: Bearer <CRON_SECRET>` (same secret as `/api/cron/check-deals`).
 - **Required tenant config**: `daily_digest_enabled = true`, `whatsapp_phone_id`, `whatsapp_token`, `owner_number`. Tenants without the flag (or missing credentials) are filtered out at the query level.
+- **Automatic follow-ups section**: when the tenant's outbound channel has `followups_enabled` and `WA_OUTBOUND_MODE` ≠ `off` (and it isn't Sunday), the digest lists today's `wa_followups` that will go out at 10 a. m. and those that will be skipped (no mobile, opted out, outside the allowlist — predicted from stored data; the send re-validates with fresh data). Those tasks are removed from "Hoy"/"Vencidas" so they don't appear twice. The section fails open: the digest goes out without it.
+
+### Two numbers: agent and outbound channel (`lib/outbound/`)
+
+A tenant can have **two WhatsApp numbers** with opposite roles:
+
+| | Agent number | Outbound channel |
+|---|---|---|
+| What | The bot the commercial talks to to run HubSpot | The commercial's **own** WhatsApp, connected to Kapso by coexistence (possibly in a different Kapso project) |
+| Config | `tenants.whatsapp_*` | `tenant_outbound_channels` (one row per tenant): `api_key` (masked in the panel), `phone_number_id`, `display_phone`, `sender_label`, `webhook_secret` (masked), follow-up template name/lang/params, `opt_out_button_index`, `followups_enabled`, `virtual_visits_enabled`, `recipient_exclusions` |
+| Direction | In and out (conversation) | **Out only**: templates to doctors/contacts |
+| Webhook | `/api/webhook` → agent | `/api/webhook/kapso-outbound` → **never** the agent |
+
+Client data (template names and texts, the commercial's name, exclusion rules such as the tenant's own company) lives in those rows, never in code: notes say "desde el número de {sender_label}".
+
+**Send gate — `WA_OUTBOUND_MODE`** (`lib/outbound/mode.ts`, `sender.ts`; default `off`): `off` sends nothing and hides the tools · `dry_run` never calls Kapso **nor writes to HubSpot or `wa_followups`**, only logs `wa_outbound_dry_run` · `sandbox` sends **text** describing the template (the Kapso sandbox has no templates) through `WA_OUTBOUND_SANDBOX_PHONE_ID`, only to `WA_OUTBOUND_ALLOWLIST` (sandbox sessions allow one registered number) — it **does** complete tasks and write notes (prefixed `[Sandbox]`), so test with test contacts · `live` sends real templates; a non-empty allowlist restricts recipients. A recipient blocked by the allowlist leaves the follow-up `scheduled`. `sendOutbound` is the only code that talks to Kapso for this channel; it uses the documented proxy `KAPSO_PROXY_BASE` (`api.kapso.ai/meta/whatsapp/v24.0`) via `WhatsAppCreds.baseUrl`, while the agent's Kapso path keeps `KAPSO_BASE`.
+
+**Strict HubSpot client** (`lib/outbound/hubspot-client.ts`): `HubSpotAdapter` swallows 403s on tasks/notes and returns a fake "done" so the chat keeps going; for an automatic flow that would mark an open task as closed. `HubSpotOutboundClient` never simulates success: a 403 throws `HubSpotScopeError` with the missing scopes. Use it for anything the outbound flows write.
+
+**Flow 1 — automatic proposal follow-up** (`followups.ts`, cron `/api/cron/send-followups` at **15:00 UTC = 10 a. m. Bogotá**, two hours after the digest so the commercial can cancel; manual call with the same Bearer and optional `?tenant=`; does nothing on Sundays). Per due `wa_followups` row: atomic claim (`scheduled → sending`) + Upstash lock per task → re-read the task (not `NOT_STARTED` or 404 → `skipped`) → mobile `+573XXXXXXXXX` re-read from the contact + opt-out list (fail → `skipped`, task stays open) → template with first name/company → Kapso accepted: `sent` + `wamid` **first**, then task `COMPLETED` + note on contact and deal; HubSpot errors after the send go to `hubspot_error` and a notice, never a resend · Kapso rejected: `failed`, task untouched, notice. A row left in `sending` (process died after the send) is never retried automatically: at most one message. Rows overdue > 72 h → `skipped: stale`. Within a 45 s budget; leftovers stay `scheduled`. Notices go to `owner_number` through the **agent number** (`notifyViaAgent`, needs the 24 h window) and are saved in conversation memory. Tools `list_followups` / `cancel_followup` (prompt block `followupsContext`) let the commercial say "no envíes el de X"; cancelling leaves the task open.
+
+**Flow 2 — on-demand virtual visit** (`virtual-visit.ts`, catalogue `wa_content_pieces` with public Storage `image_url`, `template_params` and `body_preview` for the preview text). Tools `list_content_pieces`, `prepare_virtual_visit` (≤ 10 contacts; re-reads them from HubSpot; drops no-mobile, opted-out, excluded, outside-allowlist; stores the preview in Redis `wa:vv:{tenant}:{uuid}`, TTL 30 min, bound to tenant + requester + **turn id**) and `send_virtual_visit` (takes only the `preview_id`; rejects unknown/expired ids, other requesters and **a preview created in the same turn** — a user message, the "sí", must come in between; consumes it with GETDEL). Sends the image-header template and writes a note per contact. Without Upstash the flow refuses (fail-closed). Prompt block `virtualVisitContext`.
+
+**Outbound webhook** (`app/api/webhook/kapso-outbound`, `webhook-events.ts`): Kapso-format events. Auth = `X-Webhook-Signature` (hex HMAC-SHA256 of the raw body) with the channel's `webhook_secret`, found by the payload's `phone_number_id` (sandbox: `WA_OUTBOUND_SANDBOX_WEBHOOK_SECRET`). Dedup by `X-Idempotency-Key` in Redis (not `message.id`). Handles single and batched (`batch: true, data[]`) deliveries. `delivered`/`read`/`failed` update `wa_outbound_messages` by `wamid` (status never moves backwards). A `failed` follow-up **reopens the task** (`NOT_STARTED`, original date), adds a note and notifies the owner; a `failed` virtual visit notifies whoever requested it; Meta 131050 / Kapso `marketing_preference_stopped` also add an opt-out. Incoming messages and echoes of what the commercial types in the Business app (`kapso.origin = business_app`) are **only logged as metadata — never the text** (coexistence forwards all of the commercial's chats) — and never answered. Opt-outs (`wa_opt_outs`, `active` + `sequence`): the template's quick-reply button carries the payload `ZAGENT_OPT_OUT`; `whatsapp.contact.marketing_preference_changed` applies `stopped`/`resumed` in sequence order, and `resumed` never lifts a button opt-out.
+
+Tables: `tenant_outbound_channels`, `wa_followups`, `wa_outbound_messages`, `wa_opt_outs`, `wa_content_pieces` (migration `20261206000001_add_outbound_channel.sql`). Admin: `/api/admin/tenants/[id]/outbound-channel` (GET/PUT, masked secrets, `dropUnchangedFields`) and `/content-pieces` (GET); panel section `app/admin/OutboundChannelSection.tsx`.
 
 ### Rate limiting (`lib/ratelimit.ts`)
 
@@ -161,7 +193,12 @@ The source of truth for schema is `supabase/migrations/` (versioned). `supabase/
 | `ADMIN_SECRET` | Shared password for the admin panel |
 | `UPSTASH_REDIS_REST_URL` | Upstash Redis REST URL (rate limiting) |
 | `UPSTASH_REDIS_REST_TOKEN` | Upstash Redis REST token |
-| `CRON_SECRET` | Bearer token Vercel Cron sends to `/api/cron/check-deals` |
+| `CRON_SECRET` | Bearer token Vercel Cron sends to `/api/cron/*` (check-deals, daily-tasks, send-followups) |
+| `WA_OUTBOUND_MODE` | Outbound channel gate: `off` (default) \| `dry_run` \| `sandbox` \| `live` |
+| `WA_OUTBOUND_ALLOWLIST` | (optional) Comma-separated numbers allowed to receive outbound messages. Required in `sandbox`; restricts `live` when set |
+| `WA_OUTBOUND_SANDBOX_PHONE_ID` | `phone_number_id` of the Kapso sandbox number (`sandbox` mode) |
+| `WA_OUTBOUND_SANDBOX_API_KEY` | (optional) Kapso API key for the sandbox; defaults to the channel's `api_key` |
+| `WA_OUTBOUND_SANDBOX_WEBHOOK_SECRET` | `secret_key` of the sandbox webhook pointing at `/api/webhook/kapso-outbound` |
 
 ## Key constraints
 
@@ -172,6 +209,7 @@ The source of truth for schema is `supabase/migrations/` (versioned). `supabase/
 - **Voice notes are not transcribed** (Claude has no audio input and the project uses no other AI provider): the agent asks the user to dictate with the keyboard microphone.
 - **Agent tool set**: tools are defined statically in `TOOLS` array in `lib/agent.ts`. Adding a new CRM action requires adding both a tool definition there and a case in the switch.
 - **Conversation memory**: recent textual turns (last 12 / 6h) are reinjected per conversation — see [Conversation memory](#conversation-memory-libconversationts). Intermediate `tool_calls` are not stored; real `task_id`s are carried forward via `metadata.tasks` so confirmations ("Sí") complete deterministically.
+- **Outbound channel**: never route anything from the commercial's number to the agent, never store the text of messages received there, and never write to HubSpot from an automatic flow with `HubSpotAdapter` (it fakes success on 403) — use `HubSpotOutboundClient`.
 - **`maxDuration = 60`** on the webhook route — if the agent loop takes longer (e.g. many tool calls), Vercel will cut it off. Admin endpoints have `maxDuration = 30`.
 - **Never log or store a raw error.** An `AxiosError` carries the request in `config`/`request`, including the auth headers (`Authorization: Bearer …` for Meta/HubSpot, `X-API-Key` for Kapso). Always pass errors through `safeError(err)` (`lib/safe-error.ts`, returns only `{ message, status, data }` with `data` clipped) before `console.*` or `activity_log`, and use `toSafeError(err)` when rethrowing from code that does HTTP (as `lib/whatsapp.ts` does).
 - **The admin panel never receives a full token.** `/api/admin/tenants*` returns `whatsapp_token`/`hubspot_token` masked (`maskToken` in `lib/tenant-secrets.ts`: first 6 + "…" + last 4) via `getAllTenantsForAdmin`/`getTenantForAdmin`/`toAdminTenant`; internal code keeps using `getTenant`/`getTenantByPhone` (full tokens). On PUT, a token is only overwritten when a new value arrives — empty, `null` or the masked text keep the stored one (`dropUnchangedTokens`). The panel therefore can't clear a token; do that in the DB.
