@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import styles from "./admin.module.css";
 import { parseNumberList } from "@/lib/authorized";
+import OutboundChannelSection from "./OutboundChannelSection";
 
 type CrmType = "hubspot" | "native" | "salesforce";
 
@@ -877,6 +878,8 @@ export default function AdminPage() {
                     </p>
                   )}
                 </div>
+
+                {editing && <OutboundChannelSection key={editing} tenantId={editing} showToast={showToast} />}
               </>
             )}
 
