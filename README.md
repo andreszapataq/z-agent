@@ -141,6 +141,26 @@ Cuando un deal entra a la etapa "Propuesta enviada" en HubSpot, el sistema enví
 **8.3 Vercel Cron**
 El cron está en `vercel.json` corriendo cada 5 min. Necesitas la env var `CRON_SECRET` (genera con `openssl rand -hex 32`). Vercel la envía automáticamente al endpoint.
 
+### 9. (Opcional) Canal de salida: WhatsApp del comercial
+
+Un tenant puede tener un segundo número, solo de salida: el WhatsApp del propio comercial, conectado a Kapso por coexistencia. Desde él salen los **seguimientos automáticos de propuesta** (cron diario `/api/cron/send-followups`, 10 a. m. Bogotá, nunca en domingo) y las **visitas virtuales** que el comercial le pide al agente (pieza con imagen, máximo 10 contactos, siempre con vista previa y confirmación). Lo que entra a ese número nunca llega al agente. Detalle en `CLAUDE.md` → "Two numbers".
+
+1. Corre la migración `supabase/migrations/20261206000001_add_outbound_channel.sql`.
+2. En `/admin`, edita el cliente → "Canal de salida": `phone_number_id`, número visible, nombre del comercial, API key del proyecto de Kapso, secreto del webhook, plantilla de seguimiento y sus variables, exclusiones. Guarda con "Guardar canal".
+3. En Kapso, crea un webhook del número (formato `kapso`) hacia `https://tu-proyecto.vercel.app/api/webhook/kapso-outbound` con los eventos `whatsapp.message.delivered`, `whatsapp.message.read`, `whatsapp.message.failed`, `whatsapp.message.received` y `whatsapp.contact.marketing_preference_changed`, y el mismo `secret_key` del paso 2.
+4. Carga las piezas de la visita virtual en `wa_content_pieces` (imagen pública en Supabase Storage).
+5. Variables en Vercel: `WA_OUTBOUND_MODE` (empieza en `off` o `dry_run`), `WA_OUTBOUND_ALLOWLIST` y, para el sandbox de Kapso, `WA_OUTBOUND_SANDBOX_PHONE_ID`, `WA_OUTBOUND_SANDBOX_API_KEY`, `WA_OUTBOUND_SANDBOX_WEBHOOK_SECRET`.
+6. Verifica que la clave de HubSpot puede actualizar tareas (sobre una tarea de prueba):
+   ```bash
+   node --env-file=.env.local --import tsx scripts/verify-hubspot-task-update.ts <tenant-id> <task-id>
+   ```
+7. (Opcional) Registra las tareas de seguimiento ya abiertas:
+   ```bash
+   node --env-file=.env.local --import tsx scripts/backfill-followups.ts <tenant-id>          # simulación
+   node --env-file=.env.local --import tsx scripts/backfill-followups.ts <tenant-id> --apply  # inserta
+   ```
+8. Activa "Enviar los seguimientos…" y/o "Permitir visitas virtuales…" en el panel.
+
 ## Uso
 
 ### Agregar un cliente
@@ -181,6 +201,7 @@ npm run dev      # Desarrollo local
 npm run build    # Build de producción
 npm run start    # Correr build local
 npm run lint     # Linter
+npm test         # Tests unitarios
 ```
 
 Despliegue de Claude + Kapso: 13-nov-2026

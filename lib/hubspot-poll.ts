@@ -4,6 +4,11 @@ import type { HubSpotAssociationInput, HubSpotAssociationRef, HubSpotResults } f
 import { createAdminClient } from "./supabase";
 import { Tenant } from "./tenants";
 import { getCrmAdapter } from "./crm";
+import { HubSpotAdapter } from "./crm/hubspot";
+import { safeError } from "./safe-error";
+import { firstNameOf, pickWhatsAppMobile } from "./outbound/recipients";
+import { followupDueAt, followupDueDate, FOLLOWUP_TASK_TIME } from "./outbound/schedule";
+import { followupRepo, loadOutboundChannel } from "./outbound/store";
 
 type PollResult = {
   scanned: number;
@@ -365,6 +370,10 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
   }
 
   let queued = 0;
+  // Si el tenant tiene canal de salida, cada tarea de seguimiento queda también
+  // en wa_followups para el envío automático (aunque followups_enabled esté
+  // apagado: así encenderlo no requiere backfill).
+  const hasOutboundChannel = Boolean(await loadOutboundChannel(tenant.id));
 
   for (const [dealId, dealName] of Array.from(dealsById.entries())) {
     // Dedup: si ya encolamos el follow-up para este deal, saltar
@@ -393,11 +402,13 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
     }
 
     const contactRes = await client.get(
-      `/crm/v3/objects/contacts/${contactId}?properties=firstname,lastname,phone,company`
+      `/crm/v3/objects/contacts/${contactId}?properties=firstname,lastname,phone,mobilephone,company`
     );
     const props = contactRes.data?.properties || {};
     const firstName = (props.firstname || "").trim() || "el cliente";
-    const phoneRaw = (props.phone || "").trim();
+    // El seguimiento es por WhatsApp: va el celular (Móvil, o Teléfono si en
+    // ese campo quedó un celular en contactos viejos). Un fijo no sirve.
+    const phoneRaw = pickWhatsAppMobile(props.mobilephone, props.phone) || "";
 
     // Empresa: preferimos el record asociado (más confiable que la propiedad
     // free-text `company` del contacto, que se desactualiza).
@@ -422,9 +433,9 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
     // así que "hoy" desde la perspectiva del cron == "día siguiente" desde la
     // perspectiva del cliente. La tarea queda due las 9am de hoy → el comercial
     // tiene 2 horas para prepararse y el digest de las 8am ya la verá en "Hoy".
-    const todayBogota = new Date().toLocaleDateString("en-CA", {
-      timeZone: "America/Bogota",
-    });
+    // Excepción: el domingo no hay seguimientos; la corrida del domingo
+    // (propuesta enviada el sábado) deja la tarea para el lunes.
+    const todayBogota = followupDueDate(new Date());
     const dealLabel = dealName.split(" — ").slice(-1)[0] || dealName;
     const contactRef = companyName ? `${firstName} de ${companyName}` : firstName;
     const taskTitle = phoneRaw
@@ -433,14 +444,14 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
 
     let taskOk = false;
     let taskError: string | undefined;
+    let taskId: string | null = null;
     try {
-      await crm.createTask({
-        contactId,
-        dealId,
-        title: taskTitle,
-        dueDate: todayBogota,
-        dueTime: "09:00",
-      });
+      const taskInput = { contactId, dealId, title: taskTitle, dueDate: todayBogota, dueTime: FOLLOWUP_TASK_TIME };
+      if (crm instanceof HubSpotAdapter) {
+        taskId = (await crm.createTaskDetailed(taskInput)).id;
+      } else {
+        await crm.createTask(taskInput);
+      }
       taskOk = true;
     } catch (err) {
       const taskErr = err as HttpErrorLike;
@@ -448,6 +459,25 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
         ? JSON.stringify(taskErr.response.data)
         : taskErr?.message || String(taskErr);
       console.error(`[poll] createTask falló para deal ${dealId}:`, taskError);
+    }
+
+    let followupRegistered = false;
+    if (taskId && hasOutboundChannel) {
+      try {
+        followupRegistered = await followupRepo.insert({
+          tenant_id: tenant.id,
+          hubspot_task_id: taskId,
+          contact_id: contactId,
+          deal_id: dealId,
+          phone: phoneRaw || null,
+          first_name: firstNameOf(props.firstname),
+          company: companyName || null,
+          due_at: followupDueAt(todayBogota),
+          source: "cron",
+        });
+      } catch (err) {
+        console.error(`[poll] no se pudo registrar el seguimiento de la tarea ${taskId}:`, safeError(err));
+      }
     }
 
     await supabase.from("activity_log").insert({
@@ -460,7 +490,9 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
         contact_phone: phoneRaw || null,
         task_due_date: todayBogota,
         task_created: taskOk,
+        task_id: taskId,
         task_error: taskError || null,
+        wa_followup_registered: followupRegistered,
       },
     });
     queued++;

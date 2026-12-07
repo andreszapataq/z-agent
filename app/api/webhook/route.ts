@@ -14,6 +14,7 @@ import { firstTimeSeen } from "@/lib/dedupe";
 import { isAuthorizedSender } from "@/lib/authorized";
 import { checkLimit, webhookLimiter } from "@/lib/ratelimit";
 import { safeError } from "@/lib/safe-error";
+import { isOutboundPhoneNumberId } from "@/lib/outbound/store";
 
 // Meta requiere verificación inicial del webhook (GET). Con Kapso no aplica:
 // Kapso recibe el webhook de Meta y nos reenvía el payload por POST.
@@ -69,6 +70,14 @@ async function processIncomingMessage(body: WhatsAppWebhookBody) {
 
   // Eventos sin mensaje (estados de entrega, etc.) se ignoran.
   if (!message || !phoneNumberId) return;
+
+  // El número del comercial (canal de salida) nunca habla con el agente, ni
+  // aunque su webhook se configure aquí por error: lo suyo va a
+  // /api/webhook/kapso-outbound, que solo registra.
+  if (await isOutboundPhoneNumberId(phoneNumberId)) {
+    console.warn("[webhook] evento de un número de salida ignorado", phoneNumberId);
+    return;
+  }
 
   // Reintentos de Meta/Kapso: cada message.id se procesa una sola vez.
   if (message.id && !(await firstTimeSeen(message.id))) return;
