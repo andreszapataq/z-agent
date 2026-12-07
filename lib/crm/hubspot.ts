@@ -48,6 +48,16 @@ import type {
 } from "./hubspot-types";
 import type { HttpErrorLike } from "../safe-error";
 
+type CreateTaskInput = {
+  contactId?: string;
+  dealId?: string;
+  title: string;
+  dueDate: string;
+  dueTime?: string;
+  priority?: TaskPriority;
+  isAppointment?: boolean;
+};
+
 // Fallback al pipeline default de HubSpot. Cada tenant puede sobrescribir
 // con su propio mapeo via `tenant.stage_map`.
 export const DEFAULT_HUBSPOT_STAGE_MAP: Record<DealStage, string> = {
@@ -968,15 +978,14 @@ export class HubSpotAdapter implements CrmAdapter {
     }
   }
 
-  async createTask(input: {
-    contactId?: string;
-    dealId?: string;
-    title: string;
-    dueDate: string;
-    dueTime?: string;
-    priority?: TaskPriority;
-    isAppointment?: boolean;
-  }): Promise<string> {
+  async createTask(input: CreateTaskInput): Promise<string> {
+    return (await this.createTaskDetailed(input)).message;
+  }
+
+  // Igual que createTask, pero devuelve también el id de la tarea creada
+  // (null si HubSpot respondió 403 y la tarea NO se creó). Lo usa check-deals
+  // para registrar el seguimiento automático en wa_followups.
+  async createTaskDetailed(input: CreateTaskInput): Promise<{ id: string | null; message: string }> {
     const { contactId, dealId, title, dueDate, dueTime } = input;
     // Default MEDIUM: la mayoría de seguimientos comerciales lo son, y mantener
     // un default fijo da predecibilidad. El agente solo manda priority si el
@@ -1075,7 +1084,7 @@ export class HubSpotAdapter implements CrmAdapter {
     }
     const remindersValue = reminderTimes.join(";");
     try {
-      await this.client.post("/crm/v3/objects/tasks", {
+      const created = await this.client.post<{ id?: string }>("/crm/v3/objects/tasks", {
         properties: {
           hs_task_subject: title,
           hs_task_status: "NOT_STARTED",
@@ -1097,11 +1106,14 @@ export class HubSpotAdapter implements CrmAdapter {
       if (contactIdSet.size > 0) targets.push(contactIdSet.size > 1 ? `${contactIdSet.size} contactos` : "contacto");
       if (dealCompanyId) targets.push("empresa");
       const where = targets.length ? ` (asociada al ${targets.join(", ")})` : "";
-      return `Tarea "${title}" creada en HubSpot${where}`;
+      return { id: created.data?.id ? String(created.data.id) : null, message: `Tarea "${title}" creada en HubSpot${where}` };
     } catch (err) {
       const e = err as HttpErrorLike;
       if (e?.response?.status === 403) {
-        return `Tarea "${title}" registrada (HubSpot no expone el scope de tareas en este plan; queda en el log de actividad)`;
+        return {
+          id: null,
+          message: `Tarea "${title}" registrada (HubSpot no expone el scope de tareas en este plan; queda en el log de actividad)`,
+        };
       }
       // Exponemos el motivo de validación de HubSpot; si no, queda un opaco
       // "Request failed with status code 400" en el activity_log.

@@ -55,3 +55,32 @@ export const tenantUpdateSchema = tenantCreateSchema.partial().extend({
 
 export type TenantCreateInput = z.infer<typeof tenantCreateSchema>;
 export type TenantUpdateInput = z.infer<typeof tenantUpdateSchema>;
+
+// Canal de salida (WhatsApp del comercial por Kapso). api_key y webhook_secret
+// llegan enmascarados o vacíos cuando no cambian (ver dropUnchangedFields).
+const templateParamSchema = z.union([
+  z.enum(["first_name", "company", "sender_label", "piece_title"]),
+  z.object({ name: z.string().min(1).max(64), value: z.enum(["first_name", "company", "sender_label", "piece_title"]) }),
+]);
+
+export const outboundChannelSchema = z.object({
+  api_key: z.string().max(2048).nullable().optional(),
+  phone_number_id: z.string().regex(/^\d{5,32}$/, "phone_number_id debe ser numérico").nullable().optional(),
+  display_phone: z.string().max(32).nullable().optional(),
+  sender_label: z.string().max(60).nullable().optional(),
+  webhook_secret: z.string().max(512).nullable().optional(),
+  followup_template_name: z.string().regex(/^[a-z0-9_]{1,512}$/, "nombre de plantilla: minúsculas, números y _").nullable().optional(),
+  followup_template_lang: z.string().regex(/^[a-z]{2}(_[A-Z]{2})?$/, "idioma como es o es_CO").optional(),
+  followup_template_params: z.array(templateParamSchema).max(10).optional(),
+  opt_out_button_index: z.number().int().min(0).max(9).nullable().optional(),
+  followups_enabled: z.boolean().optional(),
+  virtual_visits_enabled: z.boolean().optional(),
+  recipient_exclusions: z
+    .object({
+      companies: z.array(z.string().min(1).max(120)).max(50).optional(),
+      keywords: z.array(z.string().min(1).max(60)).max(50).optional(),
+    })
+    .optional(),
+});
+
+export type OutboundChannelInput = z.infer<typeof outboundChannelSchema>;

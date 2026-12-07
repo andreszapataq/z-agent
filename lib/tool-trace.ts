@@ -95,6 +95,24 @@ export function summarizeTool(
       const parts = (d?.stages || []).map((st) => `${st.label}: ${st.count}`).join(", ");
       return `pipeline_summary → ${parts}; abiertos: ${d?.open ?? "?"}`;
     }
+    case "list_followups": {
+      const d = data as { followups?: Array<{ id: string; contact?: string; company?: string }> } | null;
+      const items = (d?.followups || []).slice(0, 8).map((f) => `${f.contact || "?"}${f.company ? ` de ${f.company}` : ""} id=${f.id}`);
+      return `list_followups → ${d?.followups?.length ?? "?"} pendiente(s)${items.length ? `: ${items.join("; ")}` : ""}`;
+    }
+    case "cancel_followup": {
+      const d = data as { status?: string } | null;
+      return `cancel_followup(${input?.followup_id}) → ${d?.status ?? "?"}`;
+    }
+    case "prepare_virtual_visit": {
+      const d = data as { status?: string; preview_id?: string; recipients?: unknown[]; excluded?: unknown[] } | null;
+      return `prepare_virtual_visit(${input?.piece_slug}) → ${d?.status ?? "?"}${d?.preview_id ? ` preview_id=${d.preview_id}` : ""}; ${count(d?.recipients) ?? 0} destinatario(s), ${count(d?.excluded) ?? 0} excluido(s). NO enviado aún.`;
+    }
+    case "send_virtual_visit": {
+      const d = data as { status?: string; results?: Array<{ status?: string }> } | null;
+      const sent = (d?.results || []).filter((r) => r.status === "sent").length;
+      return `send_virtual_visit(${input?.preview_id}) → ${d?.status ?? "?"}; enviados: ${sent}/${d?.results?.length ?? 0}`;
+    }
     default:
       return `${name} → ${short(typeof data === "string" ? data : JSON.stringify(data))}`;
   }

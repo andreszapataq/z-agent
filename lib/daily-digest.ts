@@ -3,7 +3,11 @@ import { credsFromTenant, sendWhatsAppMessage } from "./whatsapp";
 import { Tenant } from "./tenants";
 import { getCrmAdapter } from "./crm";
 import { TaskItem } from "./crm/types";
-import type { HttpErrorLike } from "./safe-error";
+import { safeError, type HttpErrorLike } from "./safe-error";
+import { getAllowlist, getOutboundMode } from "./outbound/mode";
+import { endOfBogotaDay, FOLLOWUP_SEND_LABEL, isStale, isSundayInBogota } from "./outbound/schedule";
+import { followupRepo, loadOutboundChannel, optOutRepo } from "./outbound/store";
+import { formatFollowupDigest, previewFollowups, senderLabel } from "./outbound/followups";
 
 type DigestResult = {
   scanned: number;
@@ -82,17 +86,22 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
     includeCompleted: false,
   });
 
+  // Seguimientos automáticos de hoy (canal de salida): se listan aparte y sus
+  // tareas salen de "Hoy"/"Vencidas" para no repetirlas.
+  const { lines: followupLines, taskIds: followupTaskIds } = await followupSection(tenant);
+
   const overdue: TaskItem[] = [];
   const todayTasks: TaskItem[] = [];
   const upcoming: TaskItem[] = [];
   for (const t of tasks) {
+    if (followupTaskIds.has(t.id)) continue;
     if (t.dueDate < today) overdue.push(t);
     else if (t.dueDate === today) todayTasks.push(t);
     else if (t.dueDate <= horizon) upcoming.push(t);
   }
 
   // Si no hay nada que reportar, no molestamos al comercial.
-  if (overdue.length === 0 && todayTasks.length === 0 && upcoming.length === 0) {
+  if (overdue.length === 0 && todayTasks.length === 0 && upcoming.length === 0 && followupLines.length === 0) {
     await supabase.from("activity_log").insert({
       tenant_id: tenant.id,
       action: "daily_digest_skipped",
@@ -101,7 +110,7 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
     return "skipped";
   }
 
-  const body = formatDigest({ overdue, today: todayTasks, upcoming, todayStr: today });
+  const body = formatDigest({ overdue, today: todayTasks, upcoming, todayStr: today, followupLines });
 
   let waOk = false;
   let waError: string | undefined;
@@ -140,21 +149,50 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
 const MAX_PER_BUCKET = { overdue: 12, today: 20, upcoming: 12 };
 const MAX_TITLE_CHARS = 90;
 
+// Sección de seguimientos automáticos (WhatsApp desde el número del
+// comercial) que saldrán hoy y los que se saltarán. Vacía si el tenant no
+// tiene el flujo activo, si el modo es off o si es domingo. Si algo falla,
+// el resumen sale igual sin la sección.
+async function followupSection(tenant: Tenant): Promise<{ lines: string[]; taskIds: Set<string> }> {
+  const empty = { lines: [], taskIds: new Set<string>() };
+  try {
+    const mode = getOutboundMode();
+    if (mode === "off" || isSundayInBogota()) return empty;
+    const channel = await loadOutboundChannel(tenant.id);
+    if (!channel?.followups_enabled) return empty;
+    const rows = (await followupRepo.listScheduled(tenant.id, endOfBogotaDay())).filter((r) => !isStale(r.due_at));
+    if (rows.length === 0) return empty;
+    const preview = await previewFollowups(rows, { mode, allowlist: getAllowlist(), optOuts: optOutRepo });
+    return {
+      lines: formatFollowupDigest(preview, { mode, sendLabel: FOLLOWUP_SEND_LABEL, senderLabel: senderLabel(channel) }),
+      taskIds: new Set(rows.map((r) => r.hubspot_task_id)),
+    };
+  } catch (err) {
+    console.error(`[daily-digest] sección de seguimientos (tenant=${tenant.id})`, safeError(err));
+    return empty;
+  }
+}
+
 function formatDigest(input: {
   overdue: TaskItem[];
   today: TaskItem[];
   upcoming: TaskItem[];
   todayStr: string;
+  followupLines: string[];
 }): string {
   const lines: string[] = [];
-  lines.push(`☀️ *Tu día arranca con ${totalCount(input)} tareas pendientes*`);
+  const total = totalCount(input);
+  lines.push(total > 0 ? `☀️ *Tu día arranca con ${total} tareas pendientes*` : "☀️ *Buenos días*");
   lines.push("");
+  lines.push(...input.followupLines);
 
   appendBucket(lines, "⚠️ *Vencidas*", input.overdue, MAX_PER_BUCKET.overdue, { showDate: true });
   appendBucket(lines, "📌 *Hoy*", input.today, MAX_PER_BUCKET.today, { showDate: false });
   appendBucket(lines, "📅 *Próximos días*", input.upcoming, MAX_PER_BUCKET.upcoming, { showDate: true });
 
-  lines.push("Cuando completes alguna, dime aquí ('ya llamé a Juan', 'mandé la cotización a X') y la marco en el CRM.");
+  if (total > 0) {
+    lines.push("Cuando completes alguna, dime aquí ('ya llamé a Juan', 'mandé la cotización a X') y la marco en el CRM.");
+  }
 
   return lines.join("\n").trim();
 }

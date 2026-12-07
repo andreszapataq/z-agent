@@ -26,7 +26,14 @@ export type WhatsAppCreds = {
   phoneId: string;
   token: string;
   provider: WhatsAppProvider;
+  // Base de la API, si no es la de por defecto del proveedor. La usa el canal
+  // de salida (lib/outbound), que va por la URL actual del proxy de Kapso.
+  baseUrl?: string;
 };
+
+// URL del proxy de Meta de Kapso según su referencia actual (api.kapso.ai).
+// El canal del agente sigue en KAPSO_BASE; el canal de salida usa esta.
+export const KAPSO_PROXY_BASE = "https://api.kapso.ai/meta/whatsapp/v24.0";
 
 // Construye las credenciales desde un tenant. Devuelve null si faltan datos.
 export function credsFromTenant(t: {
@@ -46,6 +53,10 @@ export function apiBase(provider: WhatsAppProvider): string {
   return provider === "kapso" ? KAPSO_BASE : META_BASE;
 }
 
+function baseFor(creds: Pick<WhatsAppCreds, "provider" | "baseUrl">): string {
+  return creds.baseUrl || apiBase(creds.provider);
+}
+
 export function authHeaders(creds: Pick<WhatsAppCreds, "provider" | "token">): Record<string, string> {
   return creds.provider === "kapso"
     ? { "X-API-Key": creds.token }
@@ -55,20 +66,23 @@ export function authHeaders(creds: Pick<WhatsAppCreds, "provider" | "token">): R
 // Los errores de axios llevan las cabeceras (con el token) en `config` y
 // `request`; los relanzamos ya limpios para que ningún llamador pueda
 // registrarlos por accidente. Se conservan `response.status` y `response.data`.
-async function postMessage(creds: WhatsAppCreds, payload: Record<string, unknown>): Promise<void> {
+// Devuelve el id del mensaje (wamid) cuando la API lo trae.
+async function postMessage(creds: WhatsAppCreds, payload: Record<string, unknown>): Promise<string | null> {
   try {
-    await axios.post(
-      `${apiBase(creds.provider)}/${creds.phoneId}/messages`,
+    const res = await axios.post(
+      `${baseFor(creds)}/${creds.phoneId}/messages`,
       { messaging_product: "whatsapp", ...payload },
       { headers: authHeaders(creds) }
     );
+    const id = res.data?.messages?.[0]?.id;
+    return id ? String(id) : null;
   } catch (err) {
     throw toSafeError(err);
   }
 }
 
-export async function sendWhatsAppMessage(creds: WhatsAppCreds, to: string, text: string): Promise<void> {
-  await postMessage(creds, { to, type: "text", text: { body: text } });
+export async function sendWhatsAppMessage(creds: WhatsAppCreds, to: string, text: string): Promise<string | null> {
+  return postMessage(creds, { to, type: "text", text: { body: text } });
 }
 
 // Sube un archivo a WhatsApp y devuelve su media_id (válido ~30 días en Meta).
@@ -85,7 +99,7 @@ export async function uploadWhatsAppMedia(
   form.append("type", mimeType);
   form.append("file", new Blob([new Uint8Array(data)], { type: mimeType }), fileName);
   try {
-    const res = await axios.post(`${apiBase(creds.provider)}/${creds.phoneId}/media`, form, {
+    const res = await axios.post(`${baseFor(creds)}/${creds.phoneId}/media`, form, {
       headers: authHeaders(creds),
       maxBodyLength: 20 * 1024 * 1024,
     });
@@ -113,27 +127,53 @@ export async function sendWhatsAppDocument(
   });
 }
 
+// Variable del cuerpo de una plantilla. Con `name`, va como parámetro con
+// nombre (plantillas de formato "named"); sin él, posicional ({{1}}, {{2}}…).
+export type TemplateBodyParam = { text: string; name?: string };
+
+export type TemplateMessage = {
+  name: string;
+  lang: string;
+  body: TemplateBodyParam[];
+  // Imagen del encabezado (plantillas con encabezado IMAGE): URL pública.
+  headerImageUrl?: string;
+  // Botones de respuesta rápida a los que se les fija un payload propio, para
+  // reconocer la respuesta en el webhook (p. ej. el botón de baja).
+  quickReplyPayloads?: Array<{ index: number; payload: string }>;
+};
+
+// Cuerpo `template` de la Cloud API (mismo con Meta y con el proxy de Kapso).
+export function buildTemplatePayload(t: TemplateMessage): Record<string, unknown> {
+  const components: Record<string, unknown>[] = [];
+  if (t.headerImageUrl) {
+    components.push({ type: "header", parameters: [{ type: "image", image: { link: t.headerImageUrl } }] });
+  }
+  if (t.body.length > 0) {
+    components.push({
+      type: "body",
+      parameters: t.body.map((p) => ({ type: "text", text: p.text, ...(p.name ? { parameter_name: p.name } : {}) })),
+    });
+  }
+  for (const b of t.quickReplyPayloads || []) {
+    components.push({
+      type: "button",
+      sub_type: "quick_reply",
+      index: String(b.index),
+      parameters: [{ type: "payload", payload: b.payload }],
+    });
+  }
+  return { name: t.name, language: { code: t.lang }, components };
+}
+
 // Envía un mensaje basado en un template aprobado por Meta.
 // Necesario para mensajes proactivos (fuera de la ventana de 24h del cliente).
-// `params` se mapea a las variables {{1}}, {{2}}... del template, en orden.
+// Devuelve el wamid que asigna la API.
 export async function sendWhatsAppTemplate(
   creds: WhatsAppCreds,
   to: string,
-  templateName: string,
-  lang: string,
-  params: string[]
-): Promise<void> {
-  await postMessage(creds, {
-    to,
-    type: "template",
-    template: {
-      name: templateName,
-      language: { code: lang },
-      components: params.length
-        ? [{ type: "body", parameters: params.map((p) => ({ type: "text", text: p })) }]
-        : [],
-    },
-  });
+  template: TemplateMessage
+): Promise<string | null> {
+  return postMessage(creds, { to, type: "template", template: buildTemplatePayload(template) });
 }
 
 // Marca el mensaje como leído y muestra "escribiendo…" mientras el agente
@@ -172,7 +212,7 @@ async function fetchMedia(
   creds: WhatsAppCreds,
   mediaId: string
 ): Promise<{ data: Buffer; mimeType: string }> {
-  const base = apiBase(creds.provider);
+  const base = baseFor(creds);
   const meta = await axios.get(`${base}/${mediaId}`, {
     headers: authHeaders(creds),
     params: creds.provider === "kapso" ? { phone_number_id: creds.phoneId } : undefined,
@@ -225,10 +265,16 @@ export function verifyMetaSignature(rawBody: string, signatureHeader: string | n
 // que definimos al crear el webhook: HMAC-SHA256 en hex, sin prefijo, en el
 // header `x-webhook-signature`.
 export function verifyKapsoSignature(rawBody: string, signatureHeader: string | null): boolean {
-  const secret = process.env.KAPSO_WEBHOOK_SECRET;
+  return verifyHmacHexSignature(rawBody, signatureHeader, process.env.KAPSO_WEBHOOK_SECRET);
+}
+
+// HMAC-SHA256 del cuerpo crudo en hex (con o sin "sha256="), comparado en
+// tiempo constante. Lo usan el webhook del agente (Kapso) y el del canal de
+// salida, cada uno con su secreto.
+export function verifyHmacHexSignature(rawBody: string, signatureHeader: string | null, secret: string | null | undefined): boolean {
   if (!secret || !signatureHeader) return false;
   const expected = crypto.createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
-  return safeEqual(signatureHeader.replace(/^sha256=/, ""), expected);
+  return safeEqual(signatureHeader.trim().replace(/^sha256=/, ""), expected);
 }
 
 function safeEqual(a: string, b: string): boolean {

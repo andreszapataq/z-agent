@@ -9,6 +9,14 @@ import { formatForWhatsApp } from "./whatsapp-format";
 import { summarizeTool, stripInternalTrace } from "./tool-trace";
 import { safeError, type HttpErrorLike } from "./safe-error";
 import { deliverProposal, validateProposalParams } from "./proposals";
+import { randomUUID } from "crypto";
+import type { OutboundChannel } from "./outbound/types";
+import { getOutboundMode } from "./outbound/mode";
+import { followupRepo, loadOutboundChannel, pieceRepo } from "./outbound/store";
+import { senderLabel } from "./outbound/followups";
+import { FOLLOWUP_SEND_LABEL, addDays, bogotaDate, endOfBogotaDay } from "./outbound/schedule";
+import { listContentPieces, prepareVirtualVisit, sendVirtualVisit, MAX_VV_RECIPIENTS } from "./outbound/virtual-visit";
+import { virtualVisitDeps } from "./outbound/runtime";
 
 // Modelo del agente: Claude vía la API de Anthropic. Se puede cambiar sin
 // deploy de código con la variable AGENT_MODEL.
@@ -70,6 +78,10 @@ type ToolInput = {
   contact_role?: string;
   discount?: number;
   payment_terms?: string;
+  followup_id?: string;
+  contact_ids?: string[];
+  piece_slug?: string;
+  preview_id?: string;
 };
 
 const FUNCTION_DEFS: FunctionDef[] = [
@@ -383,6 +395,68 @@ const FUNCTION_DEFS: FunctionDef[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "list_followups",
+      description:
+        "Lista los WhatsApp de seguimiento automáticos PENDIENTES (los que saldrán solos desde el número del comercial), de hoy y de los próximos 7 días, con su id, contacto, empresa, celular y fecha. Úsalo antes de cancel_followup o si preguntan qué seguimientos salen hoy.",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "cancel_followup",
+      description:
+        "Cancela UN WhatsApp de seguimiento automático pendiente para que no salga. La tarea de HubSpot queda abierta. Solo con el `id` exacto que devolvió list_followups y solo si el usuario pidió no enviarlo.",
+      parameters: {
+        type: "object",
+        properties: { followup_id: { type: "string", description: "Campo `id` de list_followups" } },
+        required: ["followup_id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_content_pieces",
+      description: "Lista las piezas de contenido activas para la visita virtual por WhatsApp (slug, título, producto, especialidades).",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "prepare_virtual_visit",
+      description: `Prepara (NO envía) una visita virtual: valida los contactos (celular, bajas, exclusiones) y devuelve la vista previa con un preview_id que vence en 30 min. Máximo ${MAX_VV_RECIPIENTS} contactos. Después muéstrale la vista previa al usuario y espera su "sí".`,
+      parameters: {
+        type: "object",
+        properties: {
+          contact_ids: {
+            type: "array",
+            items: { type: "string" },
+            description: `IDs de contactos de search_contact (1 a ${MAX_VV_RECIPIENTS}).`,
+          },
+          piece_slug: { type: "string", description: "Slug de la pieza (de list_content_pieces)." },
+        },
+        required: ["contact_ids", "piece_slug"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "send_virtual_visit",
+      description:
+        "Envía la visita virtual ya preparada, desde el número del comercial. SOLO después de que el usuario confirmó la vista previa en un mensaje nuevo, y SOLO con el preview_id exacto que devolvió prepare_virtual_visit.",
+      parameters: {
+        type: "object",
+        properties: { preview_id: { type: "string", description: "preview_id de prepare_virtual_visit" } },
+        required: ["preview_id"],
+      },
+    },
+  },
 ];
 
 const TOOLS: Anthropic.Tool[] = FUNCTION_DEFS.map((t) => ({
@@ -391,10 +465,25 @@ const TOOLS: Anthropic.Tool[] = FUNCTION_DEFS.map((t) => ({
   input_schema: t.function.parameters as Anthropic.Tool.InputSchema,
 }));
 
+const FOLLOWUP_TOOLS = new Set(["list_followups", "cancel_followup"]);
+const VIRTUAL_VISIT_TOOLS = new Set(["list_content_pieces", "prepare_virtual_visit", "send_virtual_visit"]);
+
 // Herramientas que dependen de configuración del tenant: solo se ofrecen al
 // modelo cuando el tenant las tiene habilitadas.
-function toolsForTenant(tenant: Tenant): Anthropic.Tool[] {
-  return proposalsEnabled(tenant) ? TOOLS : TOOLS.filter((t) => t.name !== "generate_proposal");
+function toolsForTenant(tenant: Tenant, outbound: OutboundChannel | null): Anthropic.Tool[] {
+  return TOOLS.filter((t) => {
+    if (t.name === "generate_proposal") return proposalsEnabled(tenant);
+    if (FOLLOWUP_TOOLS.has(t.name)) return Boolean(outbound?.followups_enabled);
+    if (VIRTUAL_VISIT_TOOLS.has(t.name)) return Boolean(outbound?.virtual_visits_enabled);
+    return true;
+  });
+}
+
+// Canal de salida (número del comercial) si el tenant lo tiene y el modo no
+// es off. Sin HubSpot no aplica: las notas y tareas viven allá.
+async function outboundChannelFor(tenant: Tenant): Promise<OutboundChannel | null> {
+  if (tenant.crm_type !== "hubspot" || getOutboundMode() === "off") return null;
+  return loadOutboundChannel(tenant.id);
 }
 
 function proposalsEnabled(tenant: Tenant): boolean {
@@ -421,6 +510,10 @@ export async function processMessage(
 ): Promise<string> {
   const { text: userMessage, images = [] } = typeof input === "string" ? { text: input } : input;
   const crm = getCrmAdapter(tenant);
+  // Un id por mensaje del usuario: send_virtual_visit rechaza una vista previa
+  // creada en este mismo turno (exige un "sí" en un mensaje nuevo).
+  const turnId = randomUUID();
+  const outbound = await outboundChannelFor(tenant);
 
   // The model has no notion of the current date, so it tends to
   // anchor relative dates ("el viernes", "mañana", "la próxima semana") to
@@ -527,6 +620,24 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
 7. Si el usuario pide cambios (otro descuento, otro plazo, corregir un dato), genera una nueva con los datos corregidos; la anterior queda en HubSpot como versión previa.`
     : "";
 
+  const sender = outbound ? senderLabel(outbound) : "";
+  const followupsContext = outbound?.followups_enabled
+    ? `\n\n📲 SEGUIMIENTOS AUTOMÁTICOS POR WHATSAPP: las tareas "Enviar WhatsApp de seguimiento a …" se envían solas a las ${FOLLOWUP_SEND_LABEL} desde el número de ${sender} (no desde este chat), excepto los domingos (lo del domingo sale el lunes). El resumen de la mañana lista cuáles saldrán y cuáles se saltarán. Si el usuario pide no enviar uno ("no envíes el de X", "cancela el seguimiento de Y"):
+1. Llama \`list_followups\` y ubica el de esa persona o empresa. Si hay varios candidatos, pregunta cuál.
+2. Llama \`cancel_followup\` con el \`id\` exacto. La tarea queda abierta en HubSpot para que la maneje el usuario.
+3. Confírmalo en una línea. Si ya salió o ya no está pendiente, dilo.
+No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos salen hoy, usa \`list_followups\`.`
+    : "";
+
+  const virtualVisitContext = outbound?.virtual_visits_enabled
+    ? `\n\n📣 VISITA VIRTUAL POR WHATSAPP: el usuario puede pedirte que envíes una pieza de contenido (imagen + mensaje aprobado) a uno o varios contactos desde el WhatsApp de ${sender}, no desde este chat. Flujo obligatorio:
+1. Identifica la pieza con \`list_content_pieces\` (si no la nombra o hay duda, muéstrale las opciones) y los contactos con \`search_contact\`, con tus reglas habituales; si un nombre trae varios candidatos, pregunta.
+2. Llama \`prepare_virtual_visit\` con los \`contact_ids\` y el \`piece_slug\`. Máximo ${MAX_VV_RECIPIENTS} contactos: si piden más, explica que eso es un envío masivo y no se hace por aquí.
+3. Muestra la vista previa tal como la devuelve la herramienta: número de salida, pieza, texto de ejemplo, destinatarios (nombre, empresa, celular) y los excluidos con su motivo. Pide un "sí" explícito.
+4. Solo cuando el usuario confirme en un mensaje nuevo, llama \`send_virtual_visit\` con el \`preview_id\` exacto. Nunca en el mismo turno de \`prepare_virtual_visit\`, nunca sin confirmación y nunca con un id inventado. Si cambia algo (otra pieza, quitar o agregar contactos), prepárala de nuevo. Si la vista previa venció, prepárala otra vez y vuelve a pedir confirmación.
+5. Reporta el resultado por destinatario (enviado, no enviado y por qué). Si el resultado trae \`mode\` "dry_run" o "sandbox", aclara que fue una prueba. No digas que el mensaje "llegó": salió, y si Meta reporta un fallo se avisará en este chat.`
+    : "";
+
   // Historial reciente de la conversación (turnos user/assistant) para que
   // el agente pueda actuar sobre confirmaciones y referencias del mensaje
   // anterior ("Sí", "marcala como completada"). Vacío si no hay phone.
@@ -568,7 +679,9 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
     listTasksContext +
     completeTaskContext +
     pipelineContext +
-    proposalContext;
+    proposalContext +
+    followupsContext +
+    virtualVisitContext;
   const dynamicSystem = (dateContext + recentTasksContext).trim();
 
   const system: Anthropic.TextBlockParam[] = [
@@ -609,7 +722,7 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
   // Consumo de tokens del turno, para seguir el costo en activity_log.
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
   const model = process.env.AGENT_MODEL || DEFAULT_MODEL;
-  const tools = toolsForTenant(tenant);
+  const tools = toolsForTenant(tenant, outbound);
 
   // Persistimos la respuesta final del agente antes de devolverla, para que
   // el siguiente mensaje de la conversación la tenga como contexto.
@@ -815,6 +928,60 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
               crm: sent.crm,
             });
             toolResult = JSON.stringify(sent);
+            break;
+          }
+          case "list_followups": {
+            if (!outbound?.followups_enabled) throw new Error("los seguimientos automáticos no están activos para este cliente");
+            const until = new Date(`${addDays(bogotaDate(), 7)}T23:59:59-05:00`).toISOString();
+            const rows = await followupRepo.listScheduled(tenant.id, until);
+            toolResult = JSON.stringify({
+              send_time: FOLLOWUP_SEND_LABEL,
+              today_until: endOfBogotaDay(),
+              followups: rows.map((r) => ({
+                id: r.id,
+                contact: r.first_name,
+                company: r.company,
+                phone: r.phone,
+                due_date: bogotaDate(new Date(r.due_at)),
+              })),
+            });
+            break;
+          }
+          case "cancel_followup": {
+            if (!outbound?.followups_enabled) throw new Error("los seguimientos automáticos no están activos para este cliente");
+            const id = String(input.followup_id || "").trim();
+            if (!/^[0-9a-f-]{36}$/i.test(id)) {
+              toolResult = JSON.stringify({ status: "invalid", error: "Usa el id exacto de list_followups." });
+              isError = true;
+              break;
+            }
+            const cancelled = await followupRepo.cancel(tenant.id, id);
+            toolResult = JSON.stringify(
+              cancelled
+                ? { status: "cancelled", contact: cancelled.first_name, company: cancelled.company, task_stays_open: true }
+                : { status: "not_pending", error: "Ese seguimiento ya no está pendiente (ya salió, se saltó o se canceló)." }
+            );
+            if (cancelled) await logActivity(tenant.id, "wa_followup_cancelled", { followup_id: id, by: phone || null });
+            break;
+          }
+          case "list_content_pieces": {
+            if (!outbound?.virtual_visits_enabled) throw new Error("la visita virtual no está activa para este cliente");
+            toolResult = JSON.stringify(await listContentPieces(tenant.id, pieceRepo));
+            break;
+          }
+          case "prepare_virtual_visit":
+          case "send_virtual_visit": {
+            if (!outbound?.virtual_visits_enabled) throw new Error("la visita virtual no está activa para este cliente");
+            if (!phone) throw new Error("no sé quién pide el envío");
+            const deps = virtualVisitDeps(tenant);
+            if (!deps) throw new Error("la visita virtual requiere HubSpot");
+            const ctx = { tenantId: tenant.id, requester: phone, turnId, channel: outbound };
+            const result =
+              name === "prepare_virtual_visit"
+                ? await prepareVirtualVisit(ctx, { contactIds: input.contact_ids || [], pieceSlug: input.piece_slug || "" }, deps)
+                : await sendVirtualVisit(ctx, { previewId: input.preview_id || "" }, deps);
+            toolResult = JSON.stringify(result);
+            if (result.status === "error" || result.status === "rejected") isError = true;
             break;
           }
           default:

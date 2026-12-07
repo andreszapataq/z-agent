@@ -21,12 +21,19 @@ export function maskToken(token: string | null | undefined): string | null {
   return `${token.slice(0, 6)}${MASK}${token.slice(-4)}`;
 }
 
-export function maskTenantTokens<T extends Partial<Record<TokenField, string | null>>>(tenant: T): T {
-  const out = { ...tenant };
-  for (const field of TOKEN_FIELDS) {
-    if (field in out) out[field] = maskToken(out[field]) as T[TokenField];
+// Secretos del canal de salida (tenant_outbound_channels): mismas reglas.
+export const CHANNEL_TOKEN_FIELDS = ["api_key", "webhook_secret"] as const;
+
+export function maskFields<T extends object>(obj: T, fields: readonly string[]): T {
+  const out = { ...obj } as Record<string, unknown>;
+  for (const field of fields) {
+    if (field in out) out[field] = maskToken(out[field] as string | null | undefined);
   }
-  return out;
+  return out as T;
+}
+
+export function maskTenantTokens<T extends Partial<Record<TokenField, string | null>>>(tenant: T): T {
+  return maskFields(tenant, TOKEN_FIELDS);
 }
 
 // ¿El valor recibido del panel significa "no cambies el token"? Sí si llega
@@ -47,10 +54,19 @@ export function dropUnchangedTokens<T extends Partial<Record<TokenField, unknown
   input: T,
   current: Partial<Record<TokenField, string | null>> | null
 ): T {
-  const out = { ...input };
-  for (const field of TOKEN_FIELDS) {
-    if (keepsCurrentToken(out[field], current?.[field])) delete out[field];
-    else out[field] = (out[field] as string).trim() as T[TokenField];
+  return dropUnchangedFields(input, current, TOKEN_FIELDS);
+}
+
+export function dropUnchangedFields<T extends object>(
+  input: T,
+  current: object | null,
+  fields: readonly string[]
+): T {
+  const out = { ...input } as Record<string, unknown>;
+  const cur = (current || {}) as Record<string, string | null | undefined>;
+  for (const field of fields) {
+    if (keepsCurrentToken(out[field], cur[field])) delete out[field];
+    else out[field] = (out[field] as string).trim();
   }
-  return out;
+  return out as T;
 }
