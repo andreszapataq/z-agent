@@ -8,7 +8,8 @@ import { prepareVirtualVisit, sendVirtualVisit, type VirtualVisitDeps } from "..
 import { handleKapsoEvent, parseKapsoDeliveries, phoneNumberIdOf, decideMarketingPreference, type WebhookDeps } from "../lib/outbound/webhook-events";
 import { HubSpotOutboundClient, HubSpotScopeError, missingScopesFrom, type HttpLike } from "../lib/outbound/hubspot-client";
 import { memoryKv } from "../lib/outbound/kv";
-import { followupDueDate, isSundayInBogota } from "../lib/outbound/schedule";
+import { followupDueDate, isNoSendDay, isSundayInBogota, noSendReason } from "../lib/outbound/schedule";
+import { colombianHolidays, easterSunday } from "../lib/outbound/holidays-co";
 import { buildTemplateParams, exclusionReason, pickWhatsAppMobile, toWhatsAppMobile } from "../lib/outbound/recipients";
 import { getOutboundMode, getAllowlist, isAllowedRecipient } from "../lib/outbound/mode";
 import { buildTemplatePayload, verifyHmacHexSignature } from "../lib/whatsapp";
@@ -289,6 +290,28 @@ test("calendario: el domingo no hay seguimientos; lo del domingo vence el lunes"
   assert.equal(followupDueDate(new Date("2026-12-06T12:00:00Z")), "2026-12-07"); // domingo → lunes
   assert.equal(followupDueDate(new Date("2026-12-07T12:00:00Z")), "2026-12-07"); // lunes → lunes
   assert.equal(isSundayInBogota(new Date("2026-12-07T03:00:00Z")), true); // domingo 10 p. m. en Bogotá
+});
+
+test("calendario: festivos de Colombia; lo de un festivo vence el siguiente día de envío", () => {
+  assert.equal(followupDueDate(new Date("2026-12-08T12:00:00Z")), "2026-12-09"); // Inmaculada (martes) → miércoles
+  assert.equal(followupDueDate(new Date("2026-12-24T12:00:00Z")), "2026-12-24"); // 24-dic no es festivo
+  assert.equal(followupDueDate(new Date("2026-12-25T12:00:00Z")), "2026-12-26"); // Navidad (viernes) → sábado
+  assert.equal(followupDueDate(new Date("2027-01-01T12:00:00Z")), "2027-01-02"); // Año Nuevo (viernes) → sábado
+  assert.equal(followupDueDate(new Date("2027-01-10T12:00:00Z")), "2027-01-12"); // domingo + lunes de Reyes (11-ene) → martes
+  assert.equal(noSendReason(new Date("2026-12-08T15:00:00Z")), "festivo");
+  assert.equal(noSendReason(new Date("2026-12-06T15:00:00Z")), "domingo");
+  assert.equal(noSendReason(new Date("2026-12-09T15:00:00Z")), null);
+  assert.equal(isNoSendDay(new Date("2026-12-26T15:00:00Z")), false); // sábado sí envía
+});
+
+test("festivos: Pascua y Ley Emiliani", () => {
+  assert.equal(easterSunday(2026).toISOString().slice(0, 10), "2026-04-05");
+  assert.equal(easterSunday(2027).toISOString().slice(0, 10), "2027-03-28");
+  const h2026 = colombianHolidays(2026);
+  for (const d of ["2026-01-01", "2026-01-12", "2026-03-23", "2026-04-02", "2026-04-03", "2026-05-01", "2026-05-18", "2026-06-08", "2026-06-15", "2026-06-29", "2026-07-20", "2026-08-07", "2026-08-17", "2026-10-12", "2026-11-02", "2026-11-16", "2026-12-08", "2026-12-25"]) {
+    assert.ok(h2026.has(d), d);
+  }
+  assert.equal(h2026.size, 18);
 });
 
 test("resumen: predice los que salen y los que se saltan", async () => {

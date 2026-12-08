@@ -622,7 +622,7 @@ Al responder, agrupa las tareas por estado temporal y preséntalas en este orden
 
   const sender = outbound ? senderLabel(outbound) : "";
   const followupsContext = outbound?.followups_enabled
-    ? `\n\n📲 SEGUIMIENTOS AUTOMÁTICOS POR WHATSAPP: las tareas "Enviar WhatsApp de seguimiento a …" se envían solas a las ${FOLLOWUP_SEND_LABEL} desde el número de ${sender} (no desde este chat), excepto los domingos (lo del domingo sale el lunes). El resumen de la mañana lista cuáles saldrán y cuáles se saltarán. Si el usuario pide no enviar uno ("no envíes el de X", "cancela el seguimiento de Y"):
+    ? `\n\n📲 SEGUIMIENTOS AUTOMÁTICOS POR WHATSAPP: las tareas "Enviar WhatsApp de seguimiento a …" se envían solas a las ${FOLLOWUP_SEND_LABEL} desde el número de ${sender} (no desde este chat), excepto domingos y festivos de Colombia (lo de esos días sale el siguiente día hábil). El resumen de la mañana lista cuáles saldrán y cuáles se saltarán. Si el usuario pide no enviar uno ("no envíes el de X", "cancela el seguimiento de Y"):
 1. Llama \`list_followups\` y ubica el de esa persona o empresa. Si hay varios candidatos, pregunta cuál.
 2. Llama \`cancel_followup\` con el \`id\` exacto. La tarea queda abierta en HubSpot para que la maneje el usuario.
 3. Confírmalo en una línea. Si ya salió o ya no está pendiente, dilo.
@@ -635,7 +635,8 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
 2. Llama \`prepare_virtual_visit\` con los \`contact_ids\` y el \`piece_slug\`. Máximo ${MAX_VV_RECIPIENTS} contactos: si piden más, explica que eso es un envío masivo y no se hace por aquí.
 3. Muestra la vista previa tal como la devuelve la herramienta: número de salida, pieza, texto de ejemplo, destinatarios (nombre, empresa, celular) y los excluidos con su motivo. Pide un "sí" explícito.
 4. Solo cuando el usuario confirme en un mensaje nuevo, llama \`send_virtual_visit\` con el \`preview_id\` exacto. Nunca en el mismo turno de \`prepare_virtual_visit\`, nunca sin confirmación y nunca con un id inventado. Si cambia algo (otra pieza, quitar o agregar contactos), prepárala de nuevo. Si la vista previa venció, prepárala otra vez y vuelve a pedir confirmación.
-5. Reporta el resultado por destinatario (enviado, no enviado y por qué). Si el resultado trae \`mode\` "dry_run" o "sandbox", aclara que fue una prueba. No digas que el mensaje "llegó": salió, y si Meta reporta un fallo se avisará en este chat.`
+5. Reporta el resultado por destinatario (enviado, no enviado y por qué). No digas que el mensaje "llegó": salió, y si Meta reporta un fallo se avisará en este chat.
+6. Si el resultado trae \`mode\` "dry_run", el sistema está en modo prueba a propósito mientras se configura el canal: no es un error ni falta revisar nada. Dilo en una línea, sin la palabra "dry_run": "Modo prueba: no salió nada real. Cuando se active el envío, saldrá así a <destinatarios>." No sugieras revisar la configuración ni volver a prepararlo, y no lo vuelvas a mencionar en los turnos siguientes salvo que te pregunten. Si trae "sandbox", di que fue una prueba por el número de pruebas.`
     : "";
 
   // Historial reciente de la conversación (turnos user/assistant) para que

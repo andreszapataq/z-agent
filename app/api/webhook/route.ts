@@ -15,6 +15,8 @@ import { isAuthorizedSender } from "@/lib/authorized";
 import { checkLimit, webhookLimiter } from "@/lib/ratelimit";
 import { safeError } from "@/lib/safe-error";
 import { isOutboundPhoneNumberId } from "@/lib/outbound/store";
+import { isKeepAliveMessage } from "@/lib/keepalive";
+import { createAdminClient } from "@/lib/supabase";
 
 // Meta requiere verificación inicial del webhook (GET). Con Kapso no aplica:
 // Kapso recibe el webhook de Meta y nos reenvía el payload por POST.
@@ -94,6 +96,16 @@ async function processIncomingMessage(body: WhatsAppWebhookBody) {
 
   // Solo el número principal y los autorizados del tenant activan el agente
   if (!isAuthorizedSender(tenant, message.from)) return;
+
+  // Palabra clave del atajo matutino: ya abrió la ventana de 24 h al llegar.
+  // No se contesta ni se marca "escribiendo", y no pasa por el modelo.
+  if (isKeepAliveMessage(message)) {
+    const { error } = await createAdminClient()
+      .from("activity_log")
+      .insert({ tenant_id: tenant.id, action: "window_keepalive", details: { from_suffix: message.from.slice(-4) } });
+    if (error) console.error("[webhook] registro de #ventana", safeError(error));
+    return;
+  }
 
   const creds = credsFromTenant(tenant);
   if (!creds) return;

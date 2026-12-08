@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getTenant } from "@/lib/tenants";
 import { safeError, type HttpErrorLike } from "@/lib/safe-error";
 import { getOutboundMode } from "@/lib/outbound/mode";
-import { isSundayInBogota } from "@/lib/outbound/schedule";
+import { noSendReason } from "@/lib/outbound/schedule";
 import { listFollowupChannels } from "@/lib/outbound/store";
 import { runFollowupsForTenant, type RunSummary } from "@/lib/outbound/followups";
 import { followupDeps } from "@/lib/outbound/runtime";
@@ -14,7 +14,8 @@ export const dynamic = "force-dynamic";
 // 15:00 UTC (10 a. m. Bogotá), una hora después de que vence la tarea y dos
 // después del resumen diario, para dejar tiempo de cancelar. También se puede
 // llamar a mano con el mismo Bearer, opcionalmente con ?tenant=<id>.
-// Los domingos no envía nada (lo que vence el domingo sale el lunes).
+// Domingos y festivos no envía nada (las tareas ya se fechan al siguiente día
+// de envío; si quedó alguna pendiente, sale el próximo día hábil).
 export async function GET(req: NextRequest) {
   const auth = req.headers.get("authorization");
   if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -23,7 +24,8 @@ export async function GET(req: NextRequest) {
 
   const mode = getOutboundMode();
   if (mode === "off") return NextResponse.json({ ok: true, mode, skipped: "WA_OUTBOUND_MODE=off" });
-  if (isSundayInBogota()) return NextResponse.json({ ok: true, mode, skipped: "domingo" });
+  const noSend = noSendReason();
+  if (noSend) return NextResponse.json({ ok: true, mode, skipped: noSend });
 
   const only = new URL(req.url).searchParams.get("tenant");
   // Margen para responder antes del límite de 60 s; lo pendiente queda scheduled.
