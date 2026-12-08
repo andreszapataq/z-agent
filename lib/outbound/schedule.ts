@@ -2,9 +2,13 @@
 // Calendario de los seguimientos automáticos
 // ============================================================
 // Todo en hora de Bogotá (UTC-5 sin horario de verano, así que -05:00 es fijo).
-// Regla del tenant piloto: ningún seguimiento sale en domingo. La tarea que
-// vencería el domingo (propuesta enviada el sábado) pasa al lunes; los demás
-// días no cambian (viernes → sábado, domingo → lunes).
+// Regla del tenant piloto: ningún seguimiento sale en domingo ni en festivo
+// de Colombia. La tarea que vencería ese día pasa al siguiente día de envío
+// (la corrida del domingo fecha la tarea el lunes; la del 25-dic, el 26; la de
+// un lunes festivo, el martes).
+// Los sábados sí son día de envío.
+
+import { isColombianHoliday } from "./holidays-co";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Hora de vencimiento de la tarea de seguimiento en HubSpot (hora Bogotá).
@@ -30,6 +34,18 @@ export function isSundayInBogota(now: Date = new Date()): boolean {
   return bogotaWeekday(now) === 0;
 }
 
+// ¿Hoy (en Bogotá) no salen seguimientos? Domingo o festivo.
+export function isNoSendDay(now: Date = new Date()): boolean {
+  return isSundayInBogota(now) || isColombianHoliday(bogotaDate(now));
+}
+
+// Motivo legible para las respuestas del cron; null si hoy es día de envío.
+export function noSendReason(now: Date = new Date()): string | null {
+  if (isSundayInBogota(now)) return "domingo";
+  if (isColombianHoliday(bogotaDate(now))) return "festivo";
+  return null;
+}
+
 export function addDays(date: string, days: number): string {
   return new Date(new Date(`${date}T12:00:00-05:00`).getTime() + days * DAY_MS).toLocaleDateString("en-CA", {
     timeZone: "America/Bogota",
@@ -37,9 +53,15 @@ export function addDays(date: string, days: number): string {
 }
 
 // Día (YYYY-MM-DD) en que vence el seguimiento creado por la corrida de `now`.
+// Hoy si es día de envío; si no, el siguiente que lo sea.
 export function followupDueDate(now: Date = new Date()): string {
-  const today = bogotaDate(now);
-  return isSundayInBogota(now) ? addDays(today, 1) : today;
+  let day = bogotaDate(now);
+  for (let i = 0; i < 7 && isNoSendDate(day); i++) day = addDays(day, 1);
+  return day;
+}
+
+function isNoSendDate(date: string): boolean {
+  return new Date(`${date}T12:00:00-05:00`).getUTCDay() === 0 || isColombianHoliday(date);
 }
 
 // Instante (ISO) de vencimiento: el día dado a las 09:00 Bogotá.

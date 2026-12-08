@@ -254,7 +254,7 @@ export async function sendVirtualVisit(
       continue;
     }
     if (outcome.status === "dry_run") {
-      results.push({ name: r.name, phone: r.phone, status: "dry_run" });
+      results.push({ name: r.name, phone: r.phone, status: "dry_run", reason: "modo prueba: no se envió nada real" });
       continue;
     }
 

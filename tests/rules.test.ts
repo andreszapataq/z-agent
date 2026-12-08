@@ -7,6 +7,7 @@ import {
   formatLocation, companyTypeLabel,
 } from "../lib/crm/contact-rules";
 import { formatSharedContacts } from "../lib/inbound";
+import { isKeepAliveMessage } from "../lib/keepalive";
 import { apiBase, authHeaders, credsFromTenant, isKapsoHost, verifyKapsoSignature, verifyMetaSignature } from "../lib/whatsapp";
 
 test("celulares y fijos", () => {
@@ -134,4 +135,14 @@ test("números autorizados", () => {
   assert.equal(isAuthorizedSender({ owner_number: null, authorized_numbers: [] }, "573001112233"), false);
   assert.deepEqual(parseNumberList("+57 300 1112233, 573104445566;573104445566"), ["573001112233", "573104445566"]);
   assert.deepEqual(parseNumberList(""), []);
+});
+
+test("#ventana: solo el mensaje exacto (sin importar mayúsculas ni espacios) abre la ventana sin pasar por el agente", () => {
+  const msg = (body: string, type = "text") => ({ from: "573000000000", type, text: { body } });
+  assert.equal(isKeepAliveMessage(msg("#ventana")), true);
+  assert.equal(isKeepAliveMessage(msg("  #Ventana \n")), true);
+  assert.equal(isKeepAliveMessage(msg("ventana")), false);
+  assert.equal(isKeepAliveMessage(msg("#ventana ¿qué tareas tengo?")), false);
+  assert.equal(isKeepAliveMessage(msg("Buenos días")), false);
+  assert.equal(isKeepAliveMessage({ from: "573000000000", type: "image", image: { caption: "#ventana" } }), false);
 });

@@ -5,7 +5,7 @@ import { getCrmAdapter } from "./crm";
 import { TaskItem } from "./crm/types";
 import { safeError, type HttpErrorLike } from "./safe-error";
 import { getAllowlist, getOutboundMode } from "./outbound/mode";
-import { endOfBogotaDay, FOLLOWUP_SEND_LABEL, isStale, isSundayInBogota } from "./outbound/schedule";
+import { endOfBogotaDay, FOLLOWUP_SEND_LABEL, isNoSendDay, isStale } from "./outbound/schedule";
 import { followupRepo, loadOutboundChannel, optOutRepo } from "./outbound/store";
 import { formatFollowupDigest, previewFollowups, senderLabel } from "./outbound/followups";
 
@@ -151,13 +151,13 @@ const MAX_TITLE_CHARS = 90;
 
 // Sección de seguimientos automáticos (WhatsApp desde el número del
 // comercial) que saldrán hoy y los que se saltarán. Vacía si el tenant no
-// tiene el flujo activo, si el modo es off o si es domingo. Si algo falla,
+// tiene el flujo activo, si el modo es off o si es domingo o festivo. Si algo falla,
 // el resumen sale igual sin la sección.
 async function followupSection(tenant: Tenant): Promise<{ lines: string[]; taskIds: Set<string> }> {
   const empty = { lines: [], taskIds: new Set<string>() };
   try {
     const mode = getOutboundMode();
-    if (mode === "off" || isSundayInBogota()) return empty;
+    if (mode === "off" || isNoSendDay()) return empty;
     const channel = await loadOutboundChannel(tenant.id);
     if (!channel?.followups_enabled) return empty;
     const rows = (await followupRepo.listScheduled(tenant.id, endOfBogotaDay())).filter((r) => !isStale(r.due_at));

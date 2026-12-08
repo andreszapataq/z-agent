@@ -433,8 +433,8 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
     // así que "hoy" desde la perspectiva del cron == "día siguiente" desde la
     // perspectiva del cliente. La tarea queda due las 9am de hoy → el comercial
     // tiene 2 horas para prepararse y el digest de las 8am ya la verá en "Hoy".
-    // Excepción: el domingo no hay seguimientos; la corrida del domingo
-    // (propuesta enviada el sábado) deja la tarea para el lunes.
+    // Excepción: domingos y festivos no hay seguimientos; la corrida de ese
+    // día deja la tarea para el siguiente día de envío (followupDueDate).
     const todayBogota = followupDueDate(new Date());
     const dealLabel = dealName.split(" — ").slice(-1)[0] || dealName;
     const contactRef = companyName ? `${firstName} de ${companyName}` : firstName;
