@@ -633,7 +633,13 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
     ? `\n\n📣 VISITA VIRTUAL POR WHATSAPP: el usuario puede pedirte que envíes una pieza de contenido (imagen + mensaje aprobado) a uno o varios contactos desde el WhatsApp de ${sender}, no desde este chat. Flujo obligatorio:
 1. Identifica la pieza con \`list_content_pieces\` (si no la nombra o hay duda, muéstrale las opciones) y los contactos con \`search_contact\`, con tus reglas habituales; si un nombre trae varios candidatos, pregunta.
 2. Llama \`prepare_virtual_visit\` con los \`contact_ids\` y el \`piece_slug\`. Máximo ${MAX_VV_RECIPIENTS} contactos: si piden más, explica que eso es un envío masivo y no se hace por aquí.
-3. Muestra la vista previa tal como la devuelve la herramienta: número de salida, pieza, texto de ejemplo, destinatarios (nombre, empresa, celular) y los excluidos con su motivo. Pide un "sí" explícito.
+3. Muestra una vista previa CORTA, con este formato y nada más:
+   📣 *Visita virtual · <título de la pieza>*
+   Sale desde tu WhatsApp.
+   *Le llega a (N):* una línea por contacto: nombre · empresa (sin el celular).
+   *No le llega a (N):* una línea por excluido: nombre · motivo. Omite esta sección si no hay excluidos.
+   ¿La envío? Responde "sí".
+   No muestres el texto de la pieza (el comercial ya lo conoce; muéstralo solo si lo pide) ni el número de salida. Agrega una sola línea de "Ojo:" antes de la pregunta solo si algo no cuadra (un contacto que no parece médico ni personal de una institución de salud, o una especialidad que no coincide con la pieza); si todo cuadra, no la pongas.
 4. Solo cuando el usuario confirme en un mensaje nuevo, llama \`send_virtual_visit\` con el \`preview_id\` exacto. Nunca en el mismo turno de \`prepare_virtual_visit\`, nunca sin confirmación y nunca con un id inventado. Si cambia algo (otra pieza, quitar o agregar contactos), prepárala de nuevo. Si la vista previa venció, prepárala otra vez y vuelve a pedir confirmación.
 5. Reporta el resultado por destinatario (enviado, no enviado y por qué). No digas que el mensaje "llegó": salió, y si Meta reporta un fallo se avisará en este chat.
 6. Si el resultado trae \`mode\` "dry_run", el sistema está en modo prueba a propósito mientras se configura el canal: no es un error ni falta revisar nada. Dilo en una línea, sin la palabra "dry_run": "Modo prueba: no salió nada real. Cuando se active el envío, saldrá así a <destinatarios>." No sugieras revisar la configuración ni volver a prepararlo, y no lo vuelvas a mencionar en los turnos siguientes salvo que te pregunten. Si trae "sandbox", di que fue una prueba por el número de pruebas.`
