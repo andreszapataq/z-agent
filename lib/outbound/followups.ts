@@ -91,8 +91,9 @@ function who(firstName: string | null | undefined, company: string | null | unde
   return company?.trim() ? `${name} de ${company.trim()}` : name;
 }
 
-export function followupNoteBody(channel: OutboundChannel, templateName: string, wamid: string, mode: "sandbox" | "live"): string {
-  const base = `WhatsApp de seguimiento enviado automáticamente desde el número de ${senderLabel(channel)} · plantilla ${templateName} · ${wamid}`;
+// Sin el wamid: la nota es para el comercial; el wamid queda en wa_outbound_messages.
+export function followupNoteBody(channel: OutboundChannel, templateName: string, mode: "sandbox" | "live"): string {
+  const base = `WhatsApp de seguimiento enviado automáticamente desde el número de ${senderLabel(channel)} · plantilla ${templateName}`;
   return mode === "sandbox" ? `[Sandbox] ${base}` : base;
 }
 
@@ -223,7 +224,7 @@ export async function processFollowup(row: FollowupRow, channel: OutboundChannel
   if (row.contact_id || row.deal_id) {
     await step(
       "crear la nota",
-      () => deps.hubspot.createNote({ contactId: row.contact_id, dealId: row.deal_id, body: followupNoteBody(channel, templateName, wamid, outcome.mode) }),
+      () => deps.hubspot.createNote({ contactId: row.contact_id, dealId: row.deal_id, body: followupNoteBody(channel, templateName, outcome.mode) }),
       hubspotErrors
     );
   }
@@ -302,7 +303,7 @@ export async function handleFollowupDeliveryFailure(
       await deps.hubspot.createNote({
         contactId: row.contact_id,
         dealId: row.deal_id,
-        body: `El WhatsApp de seguimiento no se entregó: ${reason}${row.wamid ? ` · ${row.wamid}` : ""}`,
+        body: `El WhatsApp de seguimiento no se entregó: ${reason}`,
       });
     } catch (err) {
       hubspotErrors.push(`crear la nota: ${safeError(err).message}`);

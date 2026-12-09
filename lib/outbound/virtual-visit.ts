@@ -278,7 +278,7 @@ export async function sendVirtualVisit(
       console.error("[virtual-visit] registro de envío", safeError(err));
     }
     try {
-      const body = `Visita virtual por WhatsApp: ${preview.piece.title} · enviada desde el número de ${senderLabel(ctx.channel)} · ${outcome.wamid}`;
+      const body = `Visita virtual por WhatsApp: ${preview.piece.title} · enviada desde el número de ${senderLabel(ctx.channel)}`;
       await deps.hubspot.createNote({ contactId: r.contactId, body: outcome.mode === "sandbox" ? `[Sandbox] ${body}` : body });
     } catch (err) {
       crmErrors.push(safeError(err).message);
