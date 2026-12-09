@@ -8,6 +8,7 @@ import { getAllowlist, getOutboundMode } from "./outbound/mode";
 import { endOfBogotaDay, FOLLOWUP_SEND_LABEL, isNoSendDay, isStale } from "./outbound/schedule";
 import { followupRepo, loadOutboundChannel, optOutRepo } from "./outbound/store";
 import { formatFollowupDigest, previewFollowups, senderLabel } from "./outbound/followups";
+import { findUnsentProposals, formatUnsentProposals, UNSENT_LOOKBACK_DAYS, type LogEvent } from "./unsent-proposals";
 
 type DigestResult = {
   scanned: number;
@@ -89,6 +90,7 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
   // Seguimientos automáticos de hoy (canal de salida): se listan aparte y sus
   // tareas salen de "Hoy"/"Vencidas" para no repetirlas.
   const { lines: followupLines, taskIds: followupTaskIds } = await followupSection(tenant);
+  const { lines: proposalLines, count: unsentProposals } = await unsentProposalsSection(tenant, today);
 
   const overdue: TaskItem[] = [];
   const todayTasks: TaskItem[] = [];
@@ -101,7 +103,7 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
   }
 
   // Si no hay nada que reportar, no molestamos al comercial.
-  if (overdue.length === 0 && todayTasks.length === 0 && upcoming.length === 0 && followupLines.length === 0) {
+  if (overdue.length === 0 && todayTasks.length === 0 && upcoming.length === 0 && followupLines.length === 0 && proposalLines.length === 0) {
     await supabase.from("activity_log").insert({
       tenant_id: tenant.id,
       action: "daily_digest_skipped",
@@ -110,7 +112,7 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
     return "skipped";
   }
 
-  const body = formatDigest({ overdue, today: todayTasks, upcoming, todayStr: today, followupLines });
+  const body = formatDigest({ overdue, today: todayTasks, upcoming, todayStr: today, followupLines, proposalLines });
 
   let waOk = false;
   let waError: string | undefined;
@@ -135,6 +137,7 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
       overdue_count: overdue.length,
       today_count: todayTasks.length,
       upcoming_count: upcoming.length,
+      unsent_proposals_count: unsentProposals,
       whatsapp_error: waError || null,
     },
   });
@@ -173,18 +176,49 @@ async function followupSection(tenant: Tenant): Promise<{ lines: string[]; taskI
   }
 }
 
-function formatDigest(input: {
+// Propuestas que el agente generó y que no han salido con la plantilla de
+// HubSpot (ver lib/unsent-proposals.ts). Si algo falla, el resumen sale sin la sección.
+async function unsentProposalsSection(tenant: Tenant, today: string): Promise<{ lines: string[]; count: number }> {
+  const empty = { lines: [], count: 0 };
+  try {
+    const supabase = createAdminClient();
+    const since = new Date(`${daysBefore(today, UNSENT_LOOKBACK_DAYS)}T00:00:00-05:00`).toISOString();
+    const load = async (action: string) => {
+      const { data, error } = await supabase
+        .from("activity_log")
+        .select("created_at, details")
+        .eq("tenant_id", tenant.id)
+        .eq("action", action)
+        .gte("created_at", since)
+        .limit(500);
+      if (error) throw error;
+      return (data || []) as LogEvent[];
+    };
+    const generated = await load("proposal_generated");
+    if (generated.length === 0) return empty;
+    const synced = await load("proposal_email_synced");
+    const unsent = findUnsentProposals(generated, synced, today);
+    return { lines: formatUnsentProposals(unsent), count: unsent.length };
+  } catch (err) {
+    console.error(`[daily-digest] sección de propuestas sin enviar (tenant=${tenant.id})`, safeError(err));
+    return empty;
+  }
+}
+
+export function formatDigest(input: {
   overdue: TaskItem[];
   today: TaskItem[];
   upcoming: TaskItem[];
   todayStr: string;
   followupLines: string[];
+  proposalLines?: string[];
 }): string {
   const lines: string[] = [];
   const total = totalCount(input);
   lines.push(total > 0 ? `☀️ *Tu día arranca con ${total} tareas pendientes*` : "☀️ *Buenos días*");
   lines.push("");
   lines.push(...input.followupLines);
+  lines.push(...(input.proposalLines ?? []));
 
   appendBucket(lines, "⚠️ *Vencidas*", input.overdue, MAX_PER_BUCKET.overdue, { showDate: true });
   appendBucket(lines, "📌 *Hoy*", input.today, MAX_PER_BUCKET.today, { showDate: false });

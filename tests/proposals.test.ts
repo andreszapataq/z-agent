@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { fileNameFromHeader, validateProposalParams } from "../lib/proposals";
 import { maskTenantTokens } from "../lib/tenant-secrets";
 import { summarizeTool } from "../lib/tool-trace";
+import { findUnsentProposals, formatUnsentProposals, shortSpanishDate } from "../lib/unsent-proposals";
+import { formatDigest } from "../lib/daily-digest";
 
 const VALID = {
   client_type: "ips",
@@ -110,4 +112,62 @@ test("summarizeTool resume pipeline_summary con el conteo por etapa", () => {
     false
   );
   assert.equal(line, "pipeline_summary → Nuevo contacto: 120, Propuesta económica enviada: 63, Perdido: 9; abiertos: 183");
+});
+
+// --- Propuestas generadas sin enviar (resumen diario) ---
+
+const gen = (at: string, contact: string | null, deal: string | null, institution = "Clínica Demo", contactName = "Dra. Ana Gómez") =>
+  ({ created_at: at, details: { contact_id: contact, deal_id: deal, institution, contactName } });
+const sync = (at: string, contact: string | null, deal: string | null = null) =>
+  ({ created_at: at, details: { contact_id: contact, deal_id: deal } });
+
+test("propuestas sin enviar: la que no tiene correo después aparece; la enviada no", () => {
+  const out = findUnsentProposals(
+    [gen("2026-01-05T20:00:00Z", "c1", null), gen("2026-01-06T15:00:00Z", "c2", "d2", "Hospital Demo", "Sr. Luis Pérez")],
+    [sync("2026-01-06T12:05:00Z", "c1")],
+    "2026-01-08",
+  );
+  assert.deepEqual(out.map((p) => [p.institution, p.contactName, p.since]), [["Hospital Demo", "Sr. Luis Pérez", "2026-01-06"]]);
+});
+
+test("propuestas sin enviar: coincide por negocio aunque el correo fuera a otro contacto", () => {
+  const out = findUnsentProposals([gen("2026-01-05T20:00:00Z", "c1", "d1")], [sync("2026-01-06T12:00:00Z", "c9", "d1")], "2026-01-08");
+  assert.equal(out.length, 0);
+});
+
+test("propuestas sin enviar: un correo anterior a la generación no cuenta", () => {
+  const out = findUnsentProposals([gen("2026-01-06T20:00:00Z", "c1", null)], [sync("2026-01-05T12:00:00Z", "c1")], "2026-01-08");
+  assert.equal(out.length, 1);
+});
+
+test("propuestas sin enviar: las de hoy y las que no tienen contacto ni negocio no se avisan", () => {
+  // 2026-01-08T02:00Z = 7-ene 21:00 en Bogotá (ayer): sí; 13:00Z del 8 = hoy: no.
+  const out = findUnsentProposals(
+    [gen("2026-01-08T13:00:00Z", "c1", null), gen("2026-01-08T02:00:00Z", "c2", null), gen("2026-01-05T20:00:00Z", null, null)],
+    [],
+    "2026-01-08",
+  );
+  assert.deepEqual(out.map((p) => [p.key, p.since]), [["c:c2", "2026-01-07"]]);
+});
+
+test("propuestas sin enviar: varias versiones al mismo contacto salen una vez, con la fecha de la primera", () => {
+  const out = findUnsentProposals(
+    [gen("2026-01-05T20:00:00Z", "c1", null), gen("2026-01-06T20:00:00Z", "c1", null, "Clínica Demo", "Dra. Ana María Gómez")],
+    [],
+    "2026-01-08",
+  );
+  assert.equal(out.length, 1);
+  assert.equal(out[0].since, "2026-01-05");
+  assert.equal(out[0].contactName, "Dra. Ana María Gómez");
+});
+
+test("propuestas sin enviar: formato del resumen", () => {
+  assert.equal(shortSpanishDate("2026-12-07"), "7-dic");
+  assert.deepEqual(formatUnsentProposals([]), []);
+  const lines = formatUnsentProposals([{ key: "c:1", institution: "Clínica Demo", contactName: "Dra. Ana Gómez", since: "2026-01-05" }]);
+  assert.equal(lines[0], "📄 *Propuestas generadas sin enviar* (1)");
+  assert.equal(lines[1], "• Clínica Demo — Dra. Ana Gómez (desde el 5-ene)");
+  const body = formatDigest({ overdue: [], today: [], upcoming: [], todayStr: "2026-01-08", followupLines: [], proposalLines: lines });
+  assert.match(body, /^☀️ \*Buenos días\*\n\n📄 \*Propuestas generadas sin enviar\* \(1\)/);
+  assert.doesNotMatch(body, /Cuando completes alguna/);
 });

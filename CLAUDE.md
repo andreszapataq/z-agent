@@ -136,6 +136,7 @@ When `tenant.daily_digest_enabled = true`, the system sends a daily WhatsApp **f
 - **Auth**: cron endpoint requires `Authorization: Bearer <CRON_SECRET>` (same secret as `/api/cron/check-deals`).
 - **Required tenant config**: `daily_digest_enabled = true`, `whatsapp_phone_id`, `whatsapp_token`, `owner_number`. Tenants without the flag (or missing credentials) are filtered out at the query level.
 - **Automatic follow-ups section**: when the tenant's outbound channel has `followups_enabled` and `WA_OUTBOUND_MODE` ≠ `off` (and it isn't a Sunday or holiday), the digest lists today's `wa_followups` that will go out at 10 a. m. and those that will be skipped (no mobile, opted out, outside the allowlist — predicted from stored data; the send re-validates with fresh data). Those tasks are removed from "Hoy"/"Vencidas" so they don't appear twice. The section fails open: the digest goes out without it.
+- **Unsent proposals section** (`lib/unsent-proposals.ts`): proposals the agent generated (`proposal_generated`, last 14 days, before today) with no later `proposal_email_synced` for the same contact or deal — i.e. not yet emailed with the HubSpot proposal template, so no deal move and no follow-up task. Listed once per contact with the date of the first unsent version; generations without contact and deal are ignored (nothing to match). It alone is enough to send the digest. Fails open.
 
 ### Two numbers: agent and outbound channel (`lib/outbound/`)
 
