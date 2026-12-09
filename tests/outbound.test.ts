@@ -177,7 +177,8 @@ test("envío correcto: guarda wamid, completa la tarea y deja nota en contacto y
   const note = w.calls.find((c) => c.fn === "createNote")!.args[0] as { contactId: string; dealId: string; body: string };
   assert.equal(note.contactId, "501");
   assert.equal(note.dealId, "701");
-  assert.match(note.body, /desde el número de Comercial Demo · plantilla seguimiento_demo · wamid\.TEST1/);
+  assert.match(note.body, /desde el número de Comercial Demo · plantilla seguimiento_demo$/);
+  assert.doesNotMatch(note.body, /wamid/);
   assert.equal(w.outbound[0].wamid, "wamid.TEST1");
   assert.equal(w.notices.length, 0);
 });
@@ -280,7 +281,7 @@ test("fallo reportado después por Meta: reabre la tarea, deja nota y avisa", as
   const w = fakeFollowupWorld([r]);
   await handleFollowupDeliveryFailure(r, "el número no tiene WhatsApp", w.deps);
   assert.deepEqual(w.calls.find((c) => c.fn === "setTaskStatus")!.args, ["9001", "NOT_STARTED"]);
-  assert.match((w.calls.find((c) => c.fn === "createNote")!.args[0] as { body: string }).body, /no se entregó/);
+  assert.match((w.calls.find((c) => c.fn === "createNote")!.args[0] as { body: string }).body, /^El WhatsApp de seguimiento no se entregó: [^·]+$/);
   assert.equal(w.db.get(r.id)!.status, "failed");
   assert.match(w.notices[0], /Reabrí la tarea/);
 });
@@ -697,7 +698,7 @@ test("send_virtual_visit: exige un turno nuevo, la misma conversación y se usa 
   const ok = await sendVirtualVisit(ctx("turno-2"), { previewId: id }, v.deps);
   assert.equal(ok.status, "done");
   assert.deepEqual(v.sent, ["+573000000011"]);
-  assert.match((v.notes[0] as { body: string }).body, /^Visita virtual por WhatsApp: Pieza Demo · enviada desde el número de Comercial Demo · wamid\.VV1$/);
+  assert.match((v.notes[0] as { body: string }).body, /^Visita virtual por WhatsApp: Pieza Demo · enviada desde el número de Comercial Demo$/);
 
   const again = await sendVirtualVisit(ctx("turno-3"), { previewId: id }, v.deps);
   assert.equal(again.status, "rejected");
