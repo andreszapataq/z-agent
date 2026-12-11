@@ -1,4 +1,5 @@
 import { safeError } from "../safe-error";
+import { shortSpanishDate } from "../unsent-proposals";
 import type { KvStore } from "./kv";
 import { isAllowedRecipient, type OutboundMode } from "./mode";
 import {
@@ -28,6 +29,13 @@ import { OPT_OUT_PAYLOAD, type ContentPiece, type OutboundChannel } from "./type
 
 export const MAX_VV_RECIPIENTS = 10;
 export const VV_PREVIEW_TTL_SECONDS = 30 * 60;
+// Ventana para avisar que un contacto ya recibió la misma pieza.
+export const VV_REPEAT_DAYS = 30;
+
+export type VisitHistoryRepo = {
+  // Último envío real (no fallido) de la pieza a cada número desde sinceIso.
+  lastVisitByPhone(tenantId: string, pieceSlug: string, phones: string[], sinceIso: string): Promise<Map<string, string>>;
+};
 
 export type PieceRepo = {
   listActive(tenantId: string): Promise<ContentPiece[]>;
@@ -42,7 +50,7 @@ export type VirtualVisitDeps = {
   hubspot: Pick<HubSpotOutboundClient, "getContacts" | "createNote">;
   pieces: PieceRepo;
   optOuts: Pick<OptOutRepo, "isOptedOut" | "add">;
-  outbound: OutboundRepo;
+  outbound: OutboundRepo & VisitHistoryRepo;
   send(req: SendRequest): Promise<SendOutcome>;
   log(action: string, details: Record<string, unknown>): Promise<void>;
   newId(): string;
@@ -161,6 +169,22 @@ export async function prepareVirtualVisit(
   await deps.kv.set(key(ctx.tenantId, preview.id), JSON.stringify(preview), VV_PREVIEW_TTL_SECONDS);
   await deps.log("wa_vv_prepared", { preview_id: preview.id, piece: piece.slug, recipients: recipients.length, excluded: excluded.length });
 
+  // Quién ya recibió esta pieza hace poco. Solo informa: decide el comercial.
+  // Si la consulta falla, la vista previa sale igual y lo dice.
+  let lastVisits = new Map<string, string>();
+  let repeatCheckFailed = false;
+  try {
+    const since = new Date(deps.now().getTime() - VV_REPEAT_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    lastVisits = await deps.outbound.lastVisitByPhone(ctx.tenantId, piece.slug, recipients.map((r) => r.phone), since);
+  } catch (err) {
+    repeatCheckFailed = true;
+    console.error("[virtual-visit] visitas anteriores", safeError(err));
+  }
+  const alreadySentOn = (phone: string) => {
+    const at = lastVisits.get(phone);
+    return at ? shortSpanishDate(new Date(at).toLocaleDateString("en-CA", { timeZone: "America/Bogota" })) : undefined;
+  };
+
   const first = recipients[0];
   return {
     status: "preview",
@@ -174,8 +198,12 @@ export async function prepareVirtualVisit(
       piece_title: piece.title,
       sender_label: ctx.channel.sender_label,
     }),
-    recipients: recipients.map((r) => ({ name: r.name, company: r.company, phone: r.phone })),
+    recipients: recipients.map((r) => {
+      const sentOn = alreadySentOn(r.phone);
+      return { name: r.name, company: r.company, phone: r.phone, ...(sentOn ? { already_sent_on: sentOn } : {}) };
+    }),
     excluded,
+    ...(repeatCheckFailed ? { repeat_check_failed: true } : {}),
     mode: deps.mode,
   };
 }

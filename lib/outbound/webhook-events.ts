@@ -114,7 +114,8 @@ export type WebhookDeps = {
       sequence: number | null
     ): Promise<{ applied: boolean; newOptOut: boolean }>;
   };
-  // Aviso por el número del agente. phone null = número principal del tenant.
+  // Aviso por el número del agente a quienes reciben los avisos del tenant y,
+  // si se indica, también a `phone` (quien pidió el envío).
   notify(tenantId: string, phone: string | null, text: string): Promise<void>;
   log(tenantId: string | null, action: string, details: Json): Promise<void>;
   now(): Date;

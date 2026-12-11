@@ -123,7 +123,26 @@ test("firmas del webhook", () => {
   assert.equal(verifyMetaSignature(body + " ", meta), false);
 });
 
-import { isAuthorizedSender, parseNumberList } from "../lib/authorized";
+import { isAuthorizedSender, notificationRecipients, parseNumberList } from "../lib/authorized";
+import { pendingDigestRecipients } from "../lib/daily-digest";
+
+test("quiénes reciben el resumen y los avisos: vacío = solo el principal; los no autorizados se descartan", () => {
+  const t = { owner_number: "573001112233", authorized_numbers: ["573104445566"] };
+  assert.deepEqual(notificationRecipients(t), ["573001112233"]);
+  assert.deepEqual(notificationRecipients({ ...t, notification_numbers: [] }), ["573001112233"]);
+  assert.deepEqual(notificationRecipients({ ...t, notification_numbers: ["+57 300 1112233", "573104445566", "573104445566"] }), ["573001112233", "573104445566"]);
+  assert.deepEqual(notificationRecipients({ ...t, notification_numbers: ["573104445566"] }), ["573104445566"], "el principal puede salir de la lista");
+  assert.deepEqual(notificationRecipients({ ...t, notification_numbers: ["573109999999"] }), ["573001112233"], "nunca a un número sin autorizar");
+  assert.deepEqual(notificationRecipients({ owner_number: null }), []);
+});
+
+test("resumen diario: un reintento solo le llega a quien falta", () => {
+  const both = ["573001112233", "573104445566"];
+  assert.deepEqual(pendingDigestRecipients(both, [], both[0]), both);
+  assert.deepEqual(pendingDigestRecipients(both, [{ details: { to: both[0] } }], both[0]), [both[1]]);
+  assert.deepEqual(pendingDigestRecipients(both, [{ details: { date: "2026-12-11" } }], both[0]), [both[1]], "fila antigua = al principal");
+  assert.deepEqual(pendingDigestRecipients(both, both.map((to) => ({ details: { to } })), both[0]), []);
+});
 
 test("números autorizados", () => {
   const t = { owner_number: "573001112233", authorized_numbers: ["573104445566"] };

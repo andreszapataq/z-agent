@@ -696,7 +696,7 @@ function fakeVv(over: Partial<VirtualVisitDeps> = {}) {
     },
     pieces: { listActive: async () => [PIECE], getBySlug: async (_t, slug) => (slug === PIECE.slug ? PIECE : null) },
     optOuts: { isOptedOut: async () => false, add: async () => true },
-    outbound: { insert: async () => undefined },
+    outbound: { insert: async () => undefined, lastVisitByPhone: async () => new Map() },
     send: async (req) => {
       sent.push(req.to);
       return { status: "sent", wamid: `wamid.VV${sent.length}`, mode: "live" };
@@ -719,6 +719,31 @@ test("prepare_virtual_visit: excluye sin celular y empresa excluida; guarda la v
   assert.equal(r.text_example, "Hola Ana, …");
   assert.ok(v.kv.data.has(`wa:vv:${TENANT}:${r.preview_id}`));
   assert.equal(v.sent.length, 0, "preparar no envía");
+});
+
+test("prepare_virtual_visit: avisa quién ya recibió la pieza, sin excluirlo", async () => {
+  const asked: unknown[] = [];
+  const v = fakeVv({
+    outbound: {
+      insert: async () => undefined,
+      lastVisitByPhone: async (...args) => {
+        asked.push(args);
+        // 02:00 UTC del 5 = 9 p. m. del 4 en Bogotá.
+        return new Map([["+573000000011", "2026-12-05T02:00:00Z"]]);
+      },
+    },
+  });
+  const r = await prepareVirtualVisit(ctx("t"), { contactIds: ["11"], pieceSlug: "pieza-demo" }, v.deps);
+  assert.deepEqual(r.recipients, [{ name: "Ana Demo", company: "Clínica Ficticia", phone: "+573000000011", already_sent_on: "4-dic" }]);
+  const since = new Date(NOW.getTime() - 30 * 864e5).toISOString();
+  assert.deepEqual(asked, [[TENANT, "pieza-demo", ["+573000000011"], since]]);
+});
+
+test("prepare_virtual_visit: si no puede revisar las visitas anteriores, sigue y lo dice", async () => {
+  const v = fakeVv({ outbound: { insert: async () => undefined, lastVisitByPhone: async () => { throw new Error("caído"); } } });
+  const r = await prepareVirtualVisit(ctx("t"), { contactIds: ["11"], pieceSlug: "pieza-demo" }, v.deps);
+  assert.equal(r.status, "preview");
+  assert.equal(r.repeat_check_failed, true);
 });
 
 test("prepare_virtual_visit: más de 10 contactos se rechaza", async () => {

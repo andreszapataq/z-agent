@@ -18,6 +18,7 @@ type Tenant = {
   whatsapp_provider: "meta" | "kapso";
   owner_number: string | null;
   authorized_numbers?: string[] | null;
+  notification_numbers?: string[] | null;
   hubspot_token: string | null;
   hubspot_owner_id: string | null;
   system_prompt: string | null;
@@ -52,6 +53,7 @@ export default function AdminPage() {
     whatsapp_phone_id: "",
     owner_number: "",
     authorized_numbers: "",
+    notification_numbers: "",
     whatsapp_token: "",
     whatsapp_provider: "meta" as "meta" | "kapso",
     hubspot_token: "",
@@ -136,6 +138,7 @@ export default function AdminPage() {
         whatsapp_phone_id: tenant.whatsapp_phone_id || "",
         owner_number: tenant.owner_number || "",
         authorized_numbers: (tenant.authorized_numbers || []).join(", "),
+        notification_numbers: (tenant.notification_numbers || []).join(", "),
         whatsapp_token: "",
         whatsapp_provider: tenant.whatsapp_provider === "kapso" ? "kapso" : "meta",
         hubspot_token: "",
@@ -156,6 +159,7 @@ export default function AdminPage() {
         whatsapp_phone_id: "",
         owner_number: "",
         authorized_numbers: "",
+        notification_numbers: "",
         whatsapp_token: "",
         whatsapp_provider: "meta",
         hubspot_token: "",
@@ -263,6 +267,7 @@ export default function AdminPage() {
       ...form,
       stage_map: Object.keys(form.stage_map || {}).length ? form.stage_map : null,
       authorized_numbers: parseNumberList(form.authorized_numbers),
+      notification_numbers: parseNumberList(form.notification_numbers),
     };
     for (const k of [
       "whatsapp_phone_id",
@@ -583,7 +588,21 @@ export default function AdminPage() {
               />
               <p style={{ fontSize: 11, color: "var(--text3)", margin: "4px 0 0" }}>
                 Pueden hablar con el agente igual que el número owner, cada uno con su propia
-                conversación. El resumen diario solo le llega al número owner. Separa con comas.
+                conversación. Separa con comas.
+              </p>
+            </div>
+
+            <div className={styles.formGroup}>
+              <label className={styles.formLabel}>Quiénes reciben el resumen y los avisos</label>
+              <input
+                className={styles.formInput}
+                placeholder="573001234567, 573101234567"
+                value={form.notification_numbers}
+                onChange={(e) => setForm({ ...form, notification_numbers: e.target.value })}
+              />
+              <p style={{ fontSize: 11, color: "var(--text3)", margin: "4px 0 0" }}>
+                Vacío: solo el número owner. Con números, solo a esos (incluye al owner si también debe
+                recibirlos). Cada uno debe ser el owner o estar entre los autorizados; los demás se ignoran.
               </p>
             </div>
 
@@ -634,10 +653,10 @@ export default function AdminPage() {
                 </span>
               </label>
               <p style={{ fontSize: 11, color: "var(--text3)", margin: "4px 0 0 24px" }}>
-                Cada mañana (13:00 UTC = 8am Bogotá) el agente le envía al owner_number un
-                resumen de tareas vencidas, de hoy y del resto de la semana. Requiere que
-                la ventana de WhatsApp esté abierta (el owner debe haber escrito al agente
-                en las últimas 24h).
+                Cada mañana (13:00 UTC = 8am Bogotá) el agente envía un resumen de tareas
+                vencidas, de hoy y del resto de la semana a quienes reciben los avisos. Requiere
+                que la ventana de WhatsApp esté abierta (cada uno debe haber escrito al agente en
+                las últimas 24h).
               </p>
             </div>
 
