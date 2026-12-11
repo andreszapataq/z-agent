@@ -2,7 +2,7 @@ import { createAdminClient } from "../supabase";
 import { digitsOnly } from "../authorized";
 import { safeError } from "../safe-error";
 import type { FollowupRepo, OptOutRepo, OutboundRepo } from "./followups";
-import type { PieceRepo } from "./virtual-visit";
+import type { PieceRepo, VisitHistoryRepo } from "./virtual-visit";
 import { decideMarketingPreference, type OutboundMessageRepo } from "./webhook-events";
 import type {
   ContentPiece,
@@ -231,10 +231,27 @@ export const optOutRepo: OptOutRepo & {
   },
 };
 
-export const outboundMessageRepo: OutboundRepo & OutboundMessageRepo = {
+export const outboundMessageRepo: OutboundRepo & OutboundMessageRepo & VisitHistoryRepo = {
   async insert(row: OutboundMessageRow) {
     const { error } = await createAdminClient().from("wa_outbound_messages").insert(row);
     if (error) throw error;
+  },
+  async lastVisitByPhone(tenantId, pieceSlug, phones, sinceIso) {
+    const { data, error } = await createAdminClient()
+      .from("wa_outbound_messages")
+      .select("phone, created_at")
+      .eq("tenant_id", tenantId)
+      .eq("kind", "virtual_visit")
+      .eq("mode", "live")
+      .eq("piece_slug", pieceSlug)
+      .neq("status", "failed")
+      .in("phone", phones)
+      .gte("created_at", sinceIso)
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    const out = new Map<string, string>();
+    for (const r of (data || []) as Array<{ phone: string; created_at: string }>) if (!out.has(r.phone)) out.set(r.phone, r.created_at);
+    return out;
   },
   async findByWamid(wamid) {
     const { data, error } = await createAdminClient().from("wa_outbound_messages").select("*").eq("wamid", wamid).maybeSingle();

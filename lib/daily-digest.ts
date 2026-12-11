@@ -1,6 +1,7 @@
 import { createAdminClient } from "./supabase";
 import { credsFromTenant, sendWhatsAppMessage } from "./whatsapp";
 import { Tenant } from "./tenants";
+import { digitsOnly, notificationRecipients } from "./authorized";
 import { getCrmAdapter } from "./crm";
 import { TaskItem } from "./crm/types";
 import { safeError, type HttpErrorLike } from "./safe-error";
@@ -17,7 +18,8 @@ type DigestResult = {
   errors: string[];
 };
 
-// Resumen diario de tareas pendientes por WhatsApp libre al owner_number.
+// Resumen diario de tareas pendientes por WhatsApp libre a quienes reciben los
+// avisos del tenant (notificationRecipients: por defecto, solo el owner_number).
 // Cubre vencidas + hoy + esta semana, todo en zona Bogotá.
 export async function pollDailyDigests(): Promise<DigestResult> {
   const result: DigestResult = { scanned: 0, sent: 0, skipped: 0, errors: [] };
@@ -57,6 +59,18 @@ export async function pollDailyDigests(): Promise<DigestResult> {
   return result;
 }
 
+// A quiénes falta enviarles el resumen de hoy. Cada envío queda registrado con
+// su destinatario: si a uno le falló, un reintento del cron no repite los demás.
+// Una fila sin `to` es de antes de admitir varios: fue para el owner_number.
+export function pendingDigestRecipients(
+  recipients: string[],
+  sentRows: Array<{ details: Record<string, unknown> | null }>,
+  ownerNumber: string | null
+): string[] {
+  const sentTo = new Set(sentRows.map((r) => digitsOnly(String(r.details?.to || ownerNumber || ""))));
+  return recipients.filter((n) => !sentTo.has(digitsOnly(n)));
+}
+
 async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
   const supabase = createAdminClient();
 
@@ -72,13 +86,13 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
   // el cron se haya re-ejecutado (Vercel cron puede reintentar en algunos casos).
   const { data: prior } = await supabase
     .from("activity_log")
-    .select("id")
+    .select("details")
     .eq("tenant_id", tenant.id)
     .eq("action", "daily_digest_sent")
-    .filter("details->>date", "eq", today)
-    .limit(1);
+    .filter("details->>date", "eq", today);
 
-  if (prior && prior.length > 0) return "skipped";
+  const pending = pendingDigestRecipients(notificationRecipients(tenant), prior || [], tenant.owner_number);
+  if (pending.length === 0) return "skipped";
 
   const crm = getCrmAdapter(tenant);
   const tasks = await crm.listTasks({
@@ -114,35 +128,39 @@ async function sendTenantDigest(tenant: Tenant): Promise<"sent" | "skipped"> {
 
   const body = formatDigest({ overdue, today: todayTasks, upcoming, todayStr: today, followupLines, proposalLines });
 
-  let waOk = false;
-  let waError: string | undefined;
-  try {
-    const creds = credsFromTenant(tenant);
-    if (!creds) throw new Error("Tenant sin credenciales de WhatsApp");
-    await sendWhatsAppMessage(creds, tenant.owner_number!, body);
-    waOk = true;
-  } catch (err) {
-    const waErr = err as HttpErrorLike;
-    waError = waErr?.response?.data
-      ? JSON.stringify(waErr.response.data)
-      : waErr?.message || String(waErr);
-    console.warn(`[daily-digest] WhatsApp falló (probable ventana cerrada): ${waError}`);
+  // Envíos independientes: si a uno no le llega, los demás sí lo reciben.
+  let anySent = false;
+  for (const to of pending) {
+    let waError: string | undefined;
+    try {
+      const creds = credsFromTenant(tenant);
+      if (!creds) throw new Error("Tenant sin credenciales de WhatsApp");
+      await sendWhatsAppMessage(creds, to, body);
+      anySent = true;
+    } catch (err) {
+      const waErr = err as HttpErrorLike;
+      waError = waErr?.response?.data
+        ? JSON.stringify(waErr.response.data)
+        : waErr?.message || String(waErr);
+      console.warn(`[daily-digest] WhatsApp falló (probable ventana cerrada): ${waError}`);
+    }
+
+    await supabase.from("activity_log").insert({
+      tenant_id: tenant.id,
+      action: waError ? "daily_digest_failed" : "daily_digest_sent",
+      details: {
+        date: today,
+        to,
+        overdue_count: overdue.length,
+        today_count: todayTasks.length,
+        upcoming_count: upcoming.length,
+        unsent_proposals_count: unsentProposals,
+        whatsapp_error: waError || null,
+      },
+    });
   }
 
-  await supabase.from("activity_log").insert({
-    tenant_id: tenant.id,
-    action: waOk ? "daily_digest_sent" : "daily_digest_failed",
-    details: {
-      date: today,
-      overdue_count: overdue.length,
-      today_count: todayTasks.length,
-      upcoming_count: upcoming.length,
-      unsent_proposals_count: unsentProposals,
-      whatsapp_error: waError || null,
-    },
-  });
-
-  return waOk ? "sent" : "skipped";
+  return anySent ? "sent" : "skipped";
 }
 
 // WhatsApp limita texto a 4096 chars. Truncamos por bucket y por título para

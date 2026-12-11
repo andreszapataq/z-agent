@@ -4,6 +4,8 @@ import { credsFromTenant, sendWhatsAppMessage } from "../whatsapp";
 import { saveConversationTurn } from "../conversation";
 import { formatForWhatsApp } from "../whatsapp-format";
 import { safeError } from "../safe-error";
+import { digitsOnly, notificationRecipients } from "../authorized";
+import { maskPhone } from "./recipients";
 import { getKv } from "./kv";
 import { getAllowlist, getOutboundMode, sandboxConfig } from "./mode";
 import { kapsoTransport, sendOutbound, type SendRequest } from "./sender";
@@ -31,23 +33,27 @@ function send(tenantId: string) {
     });
 }
 
-// Aviso al comercial por el NÚMERO DEL AGENTE (texto libre: requiere la
-// ventana de 24 h abierta). Queda también en su memoria de conversación, para
-// que pueda responder sobre el aviso ("¿cuál falló?").
+// Aviso por el NÚMERO DEL AGENTE (texto libre: requiere la ventana de 24 h
+// abierta con cada destinatario). Llega a quienes reciben los avisos del tenant
+// y, si se indica, también a `phone` (quien pidió el envío). Queda en la
+// memoria de conversación de cada uno, para que pueda responder sobre el aviso
+// ("¿cuál falló?"). Un fallo con uno no frena a los demás.
 export async function notifyViaAgent(tenant: Tenant, phone: string | null, text: string): Promise<void> {
-  const to = phone || tenant.owner_number;
+  const targets = Array.from(new Set([digitsOnly(phone), ...notificationRecipients(tenant)].filter(Boolean)));
   const creds = credsFromTenant(tenant);
-  if (!to || !creds) {
-    await logActivity(tenant.id, "wa_owner_notice_skipped", { reason: !to ? "sin número" : "sin credenciales", text });
+  if (targets.length === 0 || !creds) {
+    await logActivity(tenant.id, "wa_owner_notice_skipped", { reason: !creds ? "sin credenciales" : "sin número", text });
     return;
   }
   const body = formatForWhatsApp(text);
-  try {
-    await sendWhatsAppMessage(creds, to, body);
-    await saveConversationTurn(tenant.id, to, "assistant", body);
-    await logActivity(tenant.id, "wa_owner_notice_sent", { text: body });
-  } catch (err) {
-    await logActivity(tenant.id, "wa_owner_notice_failed", { text: body, error: safeError(err) });
+  for (const to of targets) {
+    try {
+      await sendWhatsAppMessage(creds, to, body);
+      await saveConversationTurn(tenant.id, to, "assistant", body);
+      await logActivity(tenant.id, "wa_owner_notice_sent", { to: maskPhone(to), text: body });
+    } catch (err) {
+      await logActivity(tenant.id, "wa_owner_notice_failed", { to: maskPhone(to), text: body, error: safeError(err) });
+    }
   }
 }
 

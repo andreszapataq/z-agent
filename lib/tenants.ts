@@ -11,10 +11,12 @@ export type Tenant = {
   // Canal de WhatsApp: "meta" (Cloud API directa, token de Meta) o "kapso"
   // (proxy de Kapso, API key del proyecto en whatsapp_token).
   whatsapp_provider: "meta" | "kapso";
-  // Número principal: habla con el agente y recibe el resumen diario.
+  // Número principal: habla con el agente y, por defecto, recibe el resumen diario.
   owner_number: string | null;
   // Otros números que pueden hablar con el agente (pruebas, asistentes).
   authorized_numbers: string[];
+  // Quiénes reciben el resumen diario y los avisos. Vacío = solo owner_number.
+  notification_numbers: string[];
   hubspot_token: string | null;
   hubspot_owner_id: string | null;
   system_prompt: string | null;
@@ -31,7 +33,7 @@ export type Tenant = {
   // Mapeo etapa-en-español → stageId real del pipeline custom de cada tenant
   stage_map: Record<string, string> | null;
 
-  // Cuando está activo, el cron diario manda al owner_number un resumen de
+  // Cuando está activo, el cron diario manda (a notification_numbers) un resumen de
   // tareas vencidas + hoy + esta semana.
   daily_digest_enabled: boolean;
 
