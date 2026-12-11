@@ -48,7 +48,8 @@ export type FollowupRepo = {
 
 export type OptOutRepo = {
   isOptedOut(tenantId: string, phone: string): Promise<boolean>;
-  add(tenantId: string, phone: string, source: OptOutSource, sequence?: number | null): Promise<void>;
+  // true si la baja es nueva (false si el número ya estaba de baja).
+  add(tenantId: string, phone: string, source: OptOutSource, sequence?: number | null): Promise<boolean>;
 };
 
 export type OutboundRepo = {

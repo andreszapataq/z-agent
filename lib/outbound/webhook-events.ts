@@ -11,7 +11,8 @@ import { OPT_OUT_PAYLOAD, type OptOutSource, type OutboundMessageRow, type Outbo
 //   - delivered / read / failed → estado del envío (por wamid)
 //   - failed de un seguimiento → reabre la tarea y avisa (ver followups.ts)
 //   - failed de una visita virtual → avisa a quien la pidió
-//   - botón de baja / marketing_preference_changed → lista de bajas
+//   - botón de baja / marketing_preference_changed → lista de bajas; si la
+//     baja es nueva, nota en el contacto de HubSpot y aviso al comercial
 //   - mensajes recibidos y ecos de la app del comercial → solo metadatos
 // Por coexistencia, a este webhook llega TODO lo que el comercial chatea; por
 // eso no se guarda el texto de ningún mensaje.
@@ -93,6 +94,8 @@ export function decideMarketingPreference(
 
 export type OutboundMessageRepo = {
   findByWamid(wamid: string): Promise<(OutboundMessageRow & { id: string }) | null>;
+  // Último envío a ese número: de ahí sale el contacto que se dio de baja.
+  findLatestByPhone(tenantId: string, phone: string): Promise<(OutboundMessageRow & { id: string }) | null>;
   update(id: string, patch: Partial<OutboundMessageRow>): Promise<void>;
 };
 
@@ -103,8 +106,13 @@ export type WebhookDeps = {
   followups: Pick<FollowupRepo, "findByWamid" | "update">;
   hubspotFor(tenantId: string): Promise<FollowupHubSpot | null>;
   optOuts: {
-    add(tenantId: string, phone: string, source: OptOutSource): Promise<void>;
-    applyMarketingPreference(tenantId: string, phone: string, status: "stopped" | "resumed", sequence: number | null): Promise<boolean>;
+    add(tenantId: string, phone: string, source: OptOutSource): Promise<boolean>;
+    applyMarketingPreference(
+      tenantId: string,
+      phone: string,
+      status: "stopped" | "resumed",
+      sequence: number | null
+    ): Promise<{ applied: boolean; newOptOut: boolean }>;
   };
   // Aviso por el número del agente. phone null = número principal del tenant.
   notify(tenantId: string, phone: string | null, text: string): Promise<void>;
@@ -143,8 +151,9 @@ export async function handleKapsoEvent(d: KapsoDelivery, deps: WebhookDeps): Pro
         return "echo_ignored";
       }
       if (isOptOutReply(msg) && deps.tenantId && msg?.from) {
-        await deps.optOuts.add(deps.tenantId, msg.from, "button");
+        const isNew = await deps.optOuts.add(deps.tenantId, msg.from, "button");
         await deps.log(deps.tenantId, "wa_opt_out", { source: "button", phone: maskPhone(msg.from), wamid: msg.id ?? null });
+        if (isNew) await announceOptOut(deps.tenantId, msg.from, deps);
         return "opt_out";
       }
       // Solo metadatos: nunca el texto, nunca al agente.
@@ -163,14 +172,45 @@ export async function handleKapsoEvent(d: KapsoDelivery, deps: WebhookDeps): Pro
       const status = pref?.status === "stopped" || pref?.status === "resumed" ? pref.status : null;
       if (!deps.tenantId || !contact?.wa_id || !status) return "preference_ignored";
       const seq = pref?.sequence != null && Number.isFinite(Number(pref.sequence)) ? Number(pref.sequence) : null;
-      const applied = await deps.optOuts.applyMarketingPreference(deps.tenantId, contact.wa_id, status, seq);
+      const { applied, newOptOut } = await deps.optOuts.applyMarketingPreference(deps.tenantId, contact.wa_id, status, seq);
       await deps.log(deps.tenantId, "wa_marketing_preference", { status, sequence: seq, applied, phone: maskPhone(contact.wa_id) });
+      if (newOptOut) await announceOptOut(deps.tenantId, contact.wa_id, deps);
       return applied ? "preference_applied" : "preference_ignored";
     }
 
     default:
       return "ignored";
   }
+}
+
+export const OPT_OUT_NOTE =
+  "El contacto pidió no recibir más mensajes automáticos por WhatsApp. Ya no se le enviarán seguimientos automáticos ni visitas virtuales.";
+
+// Baja nueva: nota en el contacto de HubSpot y aviso al comercial por el
+// número del agente. La baja ya quedó guardada: si algo de esto falla, se
+// registra y se sigue, y el aviso nunca dice que hay nota si no la hay.
+async function announceOptOut(tenantId: string, phone: string, deps: WebhookDeps): Promise<void> {
+  let last: OutboundMessageRow | null = null;
+  let noted = false;
+  try {
+    last = await deps.messages.findLatestByPhone(tenantId, phone);
+    const hubspot = last?.contact_id ? await deps.hubspotFor(tenantId) : null;
+    if (last?.contact_id && hubspot) {
+      await hubspot.createNote({ contactId: last.contact_id, body: OPT_OUT_NOTE });
+      noted = true;
+    }
+  } catch (err) {
+    console.error("[kapso-outbound] nota de baja", safeError(err));
+    await deps.log(tenantId, "wa_opt_out_note_failed", { contact_id: last?.contact_id ?? null, error: safeError(err) });
+  }
+  const number = `+${phone.replace(/\D/g, "")}`;
+  const who = last?.recipient_name ? `*${last.recipient_name}* (${number})` : `El número ${number}`;
+  await deps.notify(
+    tenantId,
+    null,
+    `🔕 ${who} pidió no recibir más mensajes automáticos. Ya no le saldrán seguimientos ni visitas virtuales.` +
+      (noted ? " Dejé la nota en su contacto de HubSpot." : " No pude dejar la nota en HubSpot.")
+  );
 }
 
 async function handleStatus(status: "delivered" | "read" | "failed", msg: KapsoMessage | undefined, deps: WebhookDeps): Promise<EventResult> {
