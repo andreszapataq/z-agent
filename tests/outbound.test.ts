@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { processFollowup, runFollowupsForTenant, handleFollowupDeliveryFailure, previewFollowups, type FollowupDeps } from "../lib/outbound/followups";
 import { sendOutbound, OutboundSendError, type SenderDeps, type Transport } from "../lib/outbound/sender";
 import { prepareVirtualVisit, sendVirtualVisit, type VirtualVisitDeps } from "../lib/outbound/virtual-visit";
-import { handleKapsoEvent, parseKapsoDeliveries, phoneNumberIdOf, decideMarketingPreference, type WebhookDeps } from "../lib/outbound/webhook-events";
+import { handleKapsoEvent, parseKapsoDeliveries, phoneNumberIdOf, decideMarketingPreference, OPT_OUT_NOTE, type WebhookDeps } from "../lib/outbound/webhook-events";
 import { HubSpotOutboundClient, HubSpotScopeError, missingScopesFrom, type HttpLike } from "../lib/outbound/hubspot-client";
 import { memoryKv } from "../lib/outbound/kv";
 import { followupDueDate, isNoSendDay, isSundayInBogota, noSendReason } from "../lib/outbound/schedule";
@@ -100,7 +100,10 @@ function fakeFollowupWorld(rows: FollowupRow[], opts: { taskStatus?: Record<stri
         return optedOut.has(phone.replace(/\D/g, ""));
       },
       async add(_t, phone) {
-        optedOut.add(phone.replace(/\D/g, ""));
+        const p = phone.replace(/\D/g, "");
+        const isNew = !optedOut.has(p);
+        optedOut.add(p);
+        return isNew;
       },
     },
     outbound: {
@@ -509,14 +512,16 @@ function fakeWebhook(over: Partial<WebhookDeps> = {}) {
   const optOuts: string[] = [];
   const deps: WebhookDeps = {
     tenantId: TENANT,
-    messages: { findByWamid: async () => null, update: async () => undefined },
+    messages: { findByWamid: async () => null, findLatestByPhone: async () => null, update: async () => undefined },
     followups: { findByWamid: async () => null, update: async () => undefined },
     hubspotFor: async () => null,
     optOuts: {
       add: async (_t, p) => {
-        optOuts.push(p);
+        const isNew = !optOuts.includes(p);
+        if (isNew) optOuts.push(p);
+        return isNew;
       },
-      applyMarketingPreference: async () => true,
+      applyMarketingPreference: async () => ({ applied: true, newOptOut: false }),
     },
     notify: async (_t, _p, text) => {
       notices.push(text);
@@ -565,6 +570,55 @@ test("botón de baja: agrega el número a la lista de bajas", async () => {
   assert.deepEqual(w.optOuts, ["573000000006"]);
 });
 
+const OPTED_OUT_ROW: OutboundMessageRow & { id: string } = {
+  id: "m2", tenant_id: TENANT, kind: "followup", contact_id: "c-9", deal_id: "d-9", phone: "+573000000006", recipient_name: "Ana de Clínica Demo",
+  mode: "live", wamid: "wamid.FU", status: "delivered",
+};
+const optOutEvent = {
+  event: "whatsapp.message.received",
+  payload: { message: { id: "wamid.BTN", from: "573000000006", type: "button", button: { payload: OPT_OUT_PAYLOAD, text: "…" }, kapso: { origin: "cloud_api" } } },
+};
+
+function optOutWebhook(createNote: (input: { contactId?: string | null; dealId?: string | null; body: string }) => Promise<string>, over: Partial<WebhookDeps> = {}) {
+  return fakeWebhook({
+    messages: { findByWamid: async () => null, findLatestByPhone: async () => ({ ...OPTED_OUT_ROW }), update: async () => undefined },
+    hubspotFor: async () => ({ createNote }) as unknown as Awaited<ReturnType<WebhookDeps["hubspotFor"]>>,
+    ...over,
+  });
+}
+
+test("baja nueva: nota en el contacto y un solo aviso, aunque toque el botón dos veces", async () => {
+  const notes: unknown[] = [];
+  const w = optOutWebhook(async (n) => { notes.push(n); return "n1"; });
+  await handleKapsoEvent(optOutEvent, w.deps);
+  await handleKapsoEvent(optOutEvent, w.deps);
+  assert.deepEqual(notes, [{ contactId: "c-9", body: OPT_OUT_NOTE }]);
+  assert.equal(w.notices.length, 1);
+  assert.match(w.notices[0], /Ana de Clínica Demo.*pidió no recibir más mensajes.*Dejé la nota/);
+});
+
+test("baja nueva: si HubSpot falla, la baja queda y el aviso dice que no hay nota", async () => {
+  const w = optOutWebhook(async () => { throw new HubSpotScopeError(["crm.objects.contacts.write"]); });
+  assert.equal(await handleKapsoEvent(optOutEvent, w.deps), "opt_out");
+  assert.deepEqual(w.optOuts, ["573000000006"]);
+  assert.equal(w.notices.length, 1);
+  assert.match(w.notices[0], /No pude dejar la nota en HubSpot/);
+  assert.ok(w.logs.some((l) => l.action === "wa_opt_out_note_failed"));
+});
+
+test("baja por la preferencia de marketing de WhatsApp: avisa solo si es nueva", async () => {
+  for (const newOptOut of [true, false]) {
+    const notes: unknown[] = [];
+    const w = optOutWebhook(async (n) => { notes.push(n); return "n1"; }, {
+      optOuts: { add: async () => false, applyMarketingPreference: async () => ({ applied: true, newOptOut }) },
+    });
+    const payload = { contact: { wa_id: "573000000006" }, marketing_preference: { status: newOptOut ? "stopped" : "resumed", sequence: 3 } };
+    assert.equal(await handleKapsoEvent({ event: "whatsapp.contact.marketing_preference_changed", payload }, w.deps), "preference_applied");
+    assert.equal(w.notices.length, newOptOut ? 1 : 0);
+    assert.equal(notes.length, newOptOut ? 1 : 0);
+  }
+});
+
 test("failed de una visita virtual: avisa a quien la pidió; estados viejos no retroceden", async () => {
   const stored: OutboundMessageRow & { id: string } = {
     id: "m1", tenant_id: TENANT, kind: "virtual_visit", phone: "+573000000007", recipient_name: "Luis Demo", piece_title: "Pieza Demo",
@@ -573,7 +627,7 @@ test("failed de una visita virtual: avisa a quien la pidió; estados viejos no r
   const updates: unknown[] = [];
   const notifiedTo: Array<string | null> = [];
   const w = fakeWebhook({
-    messages: { findByWamid: async () => ({ ...stored }), update: async (_id, p) => { updates.push(p); } },
+    messages: { findByWamid: async () => ({ ...stored }), findLatestByPhone: async () => null, update: async (_id, p) => { updates.push(p); } },
     notify: async (_t, phone) => { notifiedTo.push(phone); },
   });
   assert.equal(await handleKapsoEvent({ event: "whatsapp.message.delivered", payload: { message: { id: "wamid.VV" } } }, w.deps), "status_stale");
@@ -641,7 +695,7 @@ function fakeVv(over: Partial<VirtualVisitDeps> = {}) {
       },
     },
     pieces: { listActive: async () => [PIECE], getBySlug: async (_t, slug) => (slug === PIECE.slug ? PIECE : null) },
-    optOuts: { isOptedOut: async () => false, add: async () => undefined },
+    optOuts: { isOptedOut: async () => false, add: async () => true },
     outbound: { insert: async () => undefined },
     send: async (req) => {
       sent.push(req.to);

@@ -189,7 +189,12 @@ async function findOptOut(tenantId: string, phone: string): Promise<OptOutRow | 
 }
 
 export const optOutRepo: OptOutRepo & {
-  applyMarketingPreference(tenantId: string, phone: string, status: "stopped" | "resumed", sequence: number | null): Promise<boolean>;
+  applyMarketingPreference(
+    tenantId: string,
+    phone: string,
+    status: "stopped" | "resumed",
+    sequence: number | null
+  ): Promise<{ applied: boolean; newOptOut: boolean }>;
 } = {
   async isOptedOut(tenantId, phone) {
     const row = await findOptOut(tenantId, digitsOnly(phone));
@@ -197,31 +202,32 @@ export const optOutRepo: OptOutRepo & {
   },
   async add(tenantId, phone, source, sequence = null) {
     const p = digitsOnly(phone);
-    if (!p) return;
+    if (!p) return false;
     const existing = await findOptOut(tenantId, p);
     const db = createAdminClient().from("wa_opt_outs");
     if (existing) {
-      if (existing.active) return;
+      if (existing.active) return false;
       const { error } = await db.update({ active: true, source, sequence }).eq("id", existing.id);
       if (error) throw error;
-      return;
+      return true;
     }
     const { error } = await db.insert({ tenant_id: tenantId, phone: p, source, sequence, active: true });
     // 23505 = otro proceso la insertó a la vez: ya está de baja.
     if (error && error.code !== "23505") throw error;
+    return !error;
   },
   async applyMarketingPreference(tenantId, phone, status, sequence) {
     const p = digitsOnly(phone);
-    if (!p) return false;
+    if (!p) return { applied: false, newOptOut: false };
     const existing = await findOptOut(tenantId, p);
     const next = decideMarketingPreference(existing, status, sequence);
-    if (!next) return false;
+    if (!next) return { applied: false, newOptOut: false };
     const db = createAdminClient().from("wa_opt_outs");
     const { error } = existing
       ? await db.update(next).eq("id", existing.id)
       : await db.insert({ tenant_id: tenantId, phone: p, ...next });
     if (error && error.code !== "23505") throw error;
-    return true;
+    return { applied: true, newOptOut: next.active && !existing?.active && !error };
   },
 };
 
@@ -232,6 +238,18 @@ export const outboundMessageRepo: OutboundRepo & OutboundMessageRepo = {
   },
   async findByWamid(wamid) {
     const { data, error } = await createAdminClient().from("wa_outbound_messages").select("*").eq("wamid", wamid).maybeSingle();
+    if (error) throw error;
+    return (data as OutboundMessageRow & { id: string }) || null;
+  },
+  async findLatestByPhone(tenantId, phone) {
+    const { data, error } = await createAdminClient()
+      .from("wa_outbound_messages")
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .eq("phone", `+${digitsOnly(phone)}`)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
     if (error) throw error;
     return (data as OutboundMessageRow & { id: string }) || null;
   },
