@@ -56,6 +56,8 @@ type CreateTaskInput = {
   dueTime?: string;
   priority?: TaskPriority;
   isAppointment?: boolean;
+  // Sin notificación de HubSpot: la tarea la cumple el agente, no una persona.
+  skipReminder?: boolean;
 };
 
 // Fallback al pipeline default de HubSpot. Cada tenant puede sobrescribir
@@ -1095,7 +1097,7 @@ export class HubSpotAdapter implements CrmAdapter {
           // recordatorio por API) y la cola de tareas del comercial.
           hs_task_type: input.isAppointment ? "MEETING" : "TODO",
           hs_timestamp: dueTs,
-          hs_task_reminders: remindersValue,
+          ...(input.skipReminder ? {} : { hs_task_reminders: remindersValue }),
           // HubSpot solo dispara la notificación del recordatorio si la tarea tiene owner.
           ...(ownerId ? { hubspot_owner_id: ownerId } : {}),
         },

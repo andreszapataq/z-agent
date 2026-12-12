@@ -8,7 +8,9 @@ import { HubSpotAdapter } from "./crm/hubspot";
 import { safeError } from "./safe-error";
 import { firstNameOf, pickWhatsAppMobile } from "./outbound/recipients";
 import { followupDueAt, followupDueDate, FOLLOWUP_TASK_TIME } from "./outbound/schedule";
-import { followupRepo, loadOutboundChannel } from "./outbound/store";
+import { followupRepo, loadOutboundChannel, optOutRepo } from "./outbound/store";
+import { isAutomaticFollowup } from "./outbound/followups";
+import { getAllowlist, getOutboundMode } from "./outbound/mode";
 
 type PollResult = {
   scanned: number;
@@ -373,7 +375,7 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
   // Si el tenant tiene canal de salida, cada tarea de seguimiento queda también
   // en wa_followups para el envío automático (aunque followups_enabled esté
   // apagado: así encenderlo no requiere backfill).
-  const hasOutboundChannel = Boolean(await loadOutboundChannel(tenant.id));
+  const outboundChannel = await loadOutboundChannel(tenant.id);
 
   for (const [dealId, dealName] of Array.from(dealsById.entries())) {
     // Dedup: si ya encolamos el follow-up para este deal, saltar
@@ -445,10 +447,17 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
     let taskOk = false;
     let taskError: string | undefined;
     let taskId: string | null = null;
+    // Si el WhatsApp lo envía el agente, la tarea va sin recordatorio de
+    // HubSpot: el resumen diario ya lo anuncia y, si falla, hay aviso.
+    const automatic = await isAutomaticFollowup(outboundChannel, phoneRaw || null, {
+      mode: getOutboundMode(),
+      allowlist: getAllowlist(),
+      optOuts: optOutRepo,
+    });
     try {
       const taskInput = { contactId, dealId, title: taskTitle, dueDate: todayBogota, dueTime: FOLLOWUP_TASK_TIME };
       if (crm instanceof HubSpotAdapter) {
-        taskId = (await crm.createTaskDetailed(taskInput)).id;
+        taskId = (await crm.createTaskDetailed({ ...taskInput, skipReminder: automatic })).id;
       } else {
         await crm.createTask(taskInput);
       }
@@ -462,7 +471,7 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
     }
 
     let followupRegistered = false;
-    if (taskId && hasOutboundChannel) {
+    if (taskId && outboundChannel) {
       try {
         followupRegistered = await followupRepo.insert({
           tenant_id: tenant.id,
@@ -493,6 +502,7 @@ async function pollTenant(tenant: Tenant, extraDeals: TouchedDeal[] = []): Promi
         task_id: taskId,
         task_error: taskError || null,
         wa_followup_registered: followupRegistered,
+        hubspot_reminder: !automatic,
       },
     });
     queued++;
