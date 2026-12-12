@@ -339,18 +339,44 @@ const SKIP_LABELS: Record<string, string> = {
   not_in_allowlist: "fuera de la lista de prueba",
 };
 
+type PredictDeps = { mode: OutboundMode; allowlist: Set<string>; optOuts: Pick<OptOutRepo, "isOptedOut"> };
+
+async function predictSkip(tenantId: string, rawPhone: string | null, deps: PredictDeps): Promise<string | null> {
+  const phone = pickWhatsAppMobile(rawPhone);
+  if (!phone) return "no_mobile";
+  if (await deps.optOuts.isOptedOut(tenantId, phone)) return "opted_out";
+  if (!isAllowedRecipient(deps.mode, phone, deps.allowlist)) return "not_in_allowlist";
+  return null;
+}
+
+// ¿El WhatsApp de este seguimiento lo enviará el agente? Si es así, la tarea de
+// HubSpot se crea sin recordatorio (el comercial no tiene que hacer nada). Ante
+// la duda (dry_run, error al consultar las bajas) responde false: es mejor un
+// recordatorio de más que un seguimiento olvidado.
+export async function isAutomaticFollowup(
+  channel: Pick<OutboundChannel, "tenant_id" | "followups_enabled"> | null,
+  rawPhone: string | null,
+  deps: PredictDeps
+): Promise<boolean> {
+  if (!channel?.followups_enabled || deps.mode === "off" || deps.mode === "dry_run") return false;
+  try {
+    return (await predictSkip(channel.tenant_id, rawPhone, deps)) === null;
+  } catch (err) {
+    console.error("[followups] no se pudo prever el envío automático:", safeError(err));
+    return false;
+  }
+}
+
 // Predicción con los datos guardados (sin llamar a HubSpot): el envío vuelve
 // a validar todo con datos frescos.
 export async function previewFollowups(
   rows: FollowupRow[],
-  deps: { mode: OutboundMode; allowlist: Set<string>; optOuts: Pick<OptOutRepo, "isOptedOut"> }
+  deps: PredictDeps
 ): Promise<FollowupPreview> {
   const out: FollowupPreview = { willSend: [], willSkip: [] };
   for (const row of rows) {
-    const phone = pickWhatsAppMobile(row.phone);
-    if (!phone) out.willSkip.push({ row, reason: SKIP_LABELS.no_mobile });
-    else if (await deps.optOuts.isOptedOut(row.tenant_id, phone)) out.willSkip.push({ row, reason: SKIP_LABELS.opted_out });
-    else if (!isAllowedRecipient(deps.mode, phone, deps.allowlist)) out.willSkip.push({ row, reason: SKIP_LABELS.not_in_allowlist });
+    const skip = await predictSkip(row.tenant_id, row.phone, deps);
+    if (skip) out.willSkip.push({ row, reason: SKIP_LABELS[skip] });
     else out.willSend.push(row);
   }
   return out;

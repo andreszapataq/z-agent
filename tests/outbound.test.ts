@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "crypto";
 import { readFileSync } from "node:fs";
-import { processFollowup, runFollowupsForTenant, handleFollowupDeliveryFailure, previewFollowups, type FollowupDeps } from "../lib/outbound/followups";
+import { processFollowup, runFollowupsForTenant, handleFollowupDeliveryFailure, isAutomaticFollowup, previewFollowups, type FollowupDeps } from "../lib/outbound/followups";
 import { sendOutbound, OutboundSendError, type SenderDeps, type Transport } from "../lib/outbound/sender";
 import { prepareVirtualVisit, sendVirtualVisit, type VirtualVisitDeps } from "../lib/outbound/virtual-visit";
 import { handleKapsoEvent, parseKapsoDeliveries, phoneNumberIdOf, decideMarketingPreference, OPT_OUT_NOTE, type WebhookDeps } from "../lib/outbound/webhook-events";
 import { HubSpotOutboundClient, HubSpotScopeError, missingScopesFrom, type HttpLike } from "../lib/outbound/hubspot-client";
+import { HubSpotAdapter } from "../lib/crm/hubspot";
 import { memoryKv } from "../lib/outbound/kv";
 import { followupDueDate, isNoSendDay, isSundayInBogota, noSendReason } from "../lib/outbound/schedule";
 import { colombianHolidays, easterSunday } from "../lib/outbound/holidays-co";
@@ -798,4 +799,40 @@ test("panel: la API key y el secreto del canal salen enmascarados y el PUT los c
   assert.deepEqual(kept, { sender_label: "Otro" });
   const changed = dropUnchangedFields({ api_key: "key_nueva_000000000000000" }, CHANNEL, CHANNEL_TOKEN_FIELDS);
   assert.deepEqual(changed, { api_key: "key_nueva_000000000000000" });
+});
+
+test("recordatorio de HubSpot: se quita solo si el WhatsApp lo envía el agente", async () => {
+  const optOuts = { isOptedOut: async (_t: string, phone: string) => phone === "+573000000009" };
+  const live = { mode: "live" as const, allowlist: new Set<string>(), optOuts };
+  const phone = "+573000000001";
+  assert.equal(await isAutomaticFollowup(CHANNEL, phone, live), true);
+  // Casos en que alguien tiene que hacerlo a mano: el recordatorio se queda.
+  assert.equal(await isAutomaticFollowup(CHANNEL, null, live), false, "sin celular");
+  assert.equal(await isAutomaticFollowup(CHANNEL, "+573000000009", live), false, "dado de baja");
+  assert.equal(await isAutomaticFollowup(null, phone, live), false, "sin canal");
+  assert.equal(await isAutomaticFollowup({ ...CHANNEL, followups_enabled: false }, phone, live), false, "seguimientos apagados");
+  assert.equal(await isAutomaticFollowup(CHANNEL, phone, { ...live, mode: "off" }), false);
+  assert.equal(await isAutomaticFollowup(CHANNEL, phone, { ...live, mode: "dry_run" }), false);
+  assert.equal(await isAutomaticFollowup(CHANNEL, phone, { ...live, allowlist: new Set(["573000000002"]) }), false, "fuera de la lista");
+  const failing = { isOptedOut: async () => { throw new Error("db caída"); } };
+  assert.equal(await isAutomaticFollowup(CHANNEL, phone, { ...live, optOuts: failing }), false, "ante la duda, recordatorio");
+});
+
+test("createTaskDetailed: skipReminder omite hs_task_reminders y conserva fecha y dueño", async () => {
+  const posted: Array<Record<string, unknown>> = [];
+  const adapter = new HubSpotAdapter("token_demo", null, "77");
+  (adapter as unknown as { client: unknown }).client = {
+    post: async (_url: string, body: { properties: Record<string, unknown> }) => {
+      posted.push(body.properties);
+      return { data: { id: "9001" } };
+    },
+  };
+  const input = { contactId: "501", title: "Seguimiento", dueDate: "2026-12-07", dueTime: "09:00" };
+  const due = new Date("2026-12-07T09:00:00-05:00").getTime();
+  assert.equal((await adapter.createTaskDetailed({ ...input, skipReminder: true })).id, "9001");
+  await adapter.createTaskDetailed(input);
+  assert.equal("hs_task_reminders" in posted[0], false);
+  assert.equal(posted[0].hs_timestamp, due);
+  assert.equal(posted[0].hubspot_owner_id, "77");
+  assert.equal(posted[1].hs_task_reminders, String(due));
 });
