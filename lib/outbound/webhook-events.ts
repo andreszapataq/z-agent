@@ -1,6 +1,6 @@
 import { safeError } from "../safe-error";
 import { handleFollowupDeliveryFailure, type FollowupHubSpot, type FollowupRepo } from "./followups";
-import { describeSendError, isOptOutError, maskPhone, type SendErrorInfo } from "./recipients";
+import { describeSendError, isOptOutError, maskPhone, retryAdvice, type SendErrorInfo } from "./recipients";
 import { OPT_OUT_PAYLOAD, type OptOutSource, type OutboundMessageRow, type OutboundMessageStatus } from "./types";
 
 // ============================================================
@@ -10,7 +10,7 @@ import { OPT_OUT_PAYLOAD, type OptOutSource, type OutboundMessageRow, type Outbo
 // importa processMessage ni se ejecutan herramientas. Solo:
 //   - delivered / read / failed → estado del envío (por wamid)
 //   - failed de un seguimiento → reabre la tarea y avisa (ver followups.ts)
-//   - failed de una visita virtual → avisa a quien la pidió
+//   - failed de una visita virtual → nota en el contacto y aviso a quien la pidió
 //   - botón de baja / marketing_preference_changed → lista de bajas; si la
 //     baja es nueva, nota en el contacto de HubSpot y aviso al comercial
 //   - mensajes recibidos y ecos de la app del comercial → solo metadatos
@@ -214,6 +214,27 @@ async function announceOptOut(tenantId: string, phone: string, deps: WebhookDeps
   );
 }
 
+export function visitFailureNote(pieceTitle: string | null | undefined, reason: string): string {
+  return `La visita virtual por WhatsApp${pieceTitle ? ` (${pieceTitle})` : ""} no se entregó: ${reason}.`;
+}
+
+// Al enviar, la visita deja en el contacto una nota de "enviada". Si después
+// WhatsApp reporta el fallo, otra nota lo aclara. Devuelve si quedó escrita.
+async function noteVisitFailure(row: OutboundMessageRow, reason: string, deps: WebhookDeps): Promise<boolean> {
+  if (!row.contact_id) return false;
+  try {
+    const hubspot = await deps.hubspotFor(row.tenant_id);
+    if (!hubspot) return false;
+    const body = visitFailureNote(row.piece_title, reason);
+    await hubspot.createNote({ contactId: row.contact_id, body: row.mode === "sandbox" ? `[Sandbox] ${body}` : body });
+    return true;
+  } catch (err) {
+    console.error("[kapso-outbound] nota de visita no entregada", safeError(err));
+    await deps.log(row.tenant_id, "wa_vv_failure_note_failed", { contact_id: row.contact_id, error: safeError(err) });
+    return false;
+  }
+}
+
 async function handleStatus(status: "delivered" | "read" | "failed", msg: KapsoMessage | undefined, deps: WebhookDeps): Promise<EventResult> {
   const wamid = msg?.id;
   if (!wamid) return "ignored";
@@ -257,10 +278,14 @@ async function handleStatus(status: "delivered" | "read" | "failed", msg: KapsoM
     }
   } else {
     const piece = row.piece_title ? `«${row.piece_title}» ` : "";
+    const noted = await noteVisitFailure(row, reason, deps);
+    const advice = retryAdvice(err);
     await deps.notify(
       row.tenant_id,
       row.requested_by || null,
-      `⚠️ La visita virtual ${piece}a ${row.recipient_name || "un contacto"} (${row.phone}) no se entregó: ${reason}.`
+      `⚠️ La visita virtual ${piece}a ${row.recipient_name || "un contacto"} (${row.phone}) no se entregó: ${reason}.` +
+        (advice ? ` ${advice}` : "") +
+        (noted ? " Dejé la nota en su contacto de HubSpot." : " No pude dejar la nota en HubSpot: ahí figura como enviada.")
     );
   }
   await deps.log(row.tenant_id, "wa_outbound_failed", { wamid, kind: row.kind, reason });

@@ -836,3 +836,41 @@ test("createTaskDetailed: skipReminder omite hs_task_reminders y conserva fecha 
   assert.equal(posted[0].hubspot_owner_id, "77");
   assert.equal(posted[1].hs_task_reminders, String(due));
 });
+
+test("failed de una visita virtual: nota en el contacto y consejo de 24 h solo con el límite de Meta", async () => {
+  const run = async (code: number, createNote: (n: unknown) => Promise<string>) => {
+    let status: OutboundMessageRow["status"] = "accepted";
+    let notifiedAt: string | null = null;
+    const w = fakeWebhook({
+      messages: {
+        findByWamid: async () => ({
+          id: "m3", tenant_id: TENANT, kind: "virtual_visit", contact_id: "c-7", phone: "+573000000007", recipient_name: "Luis Demo",
+          piece_title: "Pieza Demo", mode: "live", wamid: "wamid.V3", status, requested_by: "573000000099", failure_notified_at: notifiedAt,
+        }),
+        findLatestByPhone: async () => null,
+        update: async (_id, p) => { status = p.status ?? status; notifiedAt = p.failure_notified_at ?? notifiedAt; },
+      },
+      hubspotFor: async () => ({ createNote }) as unknown as Awaited<ReturnType<WebhookDeps["hubspotFor"]>>,
+    });
+    const payload = { message: { id: "wamid.V3", kapso: { origin: "cloud_api", statuses: [{ status: "failed", errors: [{ code }] }] } } };
+    assert.equal(await handleKapsoEvent({ event: "whatsapp.message.failed", payload }, w.deps), "failure_handled");
+    assert.equal(await handleKapsoEvent({ event: "whatsapp.message.failed", payload }, w.deps), "failure_duplicate");
+    assert.equal(w.notices.length, 1);
+    return w;
+  };
+  const notes: Array<{ contactId: string; body: string }> = [];
+  const save = async (n: unknown) => { notes.push(n as { contactId: string; body: string }); return "n1"; };
+
+  const limited = await run(131049, save);
+  assert.equal(notes.length, 1, "una sola nota aunque el evento se repita");
+  assert.equal(notes[0].contactId, "c-7");
+  assert.match(notes[0].body, /Pieza Demo.*no se entregó: Meta limitó/);
+  assert.match(limited.notices[0], /Espera al menos 24 horas.*Dejé la nota/);
+
+  const noWhatsApp = await run(131026, save);
+  assert.ok(!noWhatsApp.notices[0].includes("24 horas"));
+
+  const broken = await run(131049, async () => { throw new HubSpotScopeError(["crm.objects.contacts.write"]); });
+  assert.match(broken.notices[0], /No pude dejar la nota en HubSpot/);
+  assert.ok(broken.logs.some((l) => l.action === "wa_vv_failure_note_failed"));
+});
