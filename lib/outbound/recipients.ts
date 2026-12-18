@@ -122,6 +122,15 @@ export function describeSendError(e: SendErrorInfo | null | undefined): string {
   return text ? `${text}${e.code !== undefined ? ` (código ${e.code})` : ""}` : `código ${e.code ?? "desconocido"}`;
 }
 
+// Qué hacer ante el fallo, si Meta da una regla clara. 131049 = límite de
+// mensajes de marketing por persona (suma los de todas las empresas): Meta
+// pide esperar 24 h, e insistir antes puede alargar el bloqueo.
+export function retryAdvice(e: SendErrorInfo | null | undefined): string | null {
+  return String(e?.code) === "131049"
+    ? "Espera al menos 24 horas antes de volver a enviarla; mientras tanto, se le puede escribir a mano por WhatsApp."
+    : null;
+}
+
 // ¿El error significa que el contacto se dio de baja del marketing?
 export function isOptOutError(e: SendErrorInfo | null | undefined): boolean {
   return String(e?.code) === "131050" || String(e?.code) === "marketing_preference_stopped";
