@@ -8,6 +8,7 @@ import { prepareVirtualVisit, sendVirtualVisit, type VirtualVisitDeps } from "..
 import { handleKapsoEvent, parseKapsoDeliveries, phoneNumberIdOf, decideMarketingPreference, OPT_OUT_NOTE, type WebhookDeps } from "../lib/outbound/webhook-events";
 import { HubSpotOutboundClient, HubSpotScopeError, missingScopesFrom, type HttpLike } from "../lib/outbound/hubspot-client";
 import { HubSpotAdapter } from "../lib/crm/hubspot";
+import { memorySurgeries } from "./helpers/surgeries";
 import { memoryKv } from "../lib/outbound/kv";
 import { followupDueDate, isNoSendDay, isSundayInBogota, noSendReason } from "../lib/outbound/schedule";
 import { colombianHolidays, easterSunday } from "../lib/outbound/holidays-co";
@@ -35,6 +36,11 @@ const CHANNEL: OutboundChannel = {
   opt_out_button_index: 1,
   followups_enabled: true,
   virtual_visits_enabled: true,
+  surgeries_enabled: true,
+  surgery_template_name: "cirugia_demo",
+  surgery_template_lang: "es",
+  surgery_template_params: ["doctor", "patient", "material"],
+  surgery_image_url: null,
   recipient_exclusions: { companies: ["Empresa Propia Demo"], keywords: ["veterinari"] },
 };
 
@@ -515,6 +521,7 @@ function fakeWebhook(over: Partial<WebhookDeps> = {}) {
     tenantId: TENANT,
     messages: { findByWamid: async () => null, findLatestByPhone: async () => null, update: async () => undefined },
     followups: { findByWamid: async () => null, update: async () => undefined },
+    surgeries: memorySurgeries().repo,
     hubspotFor: async () => null,
     optOuts: {
       add: async (_t, p) => {

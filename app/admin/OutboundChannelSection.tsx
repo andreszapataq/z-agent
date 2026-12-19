@@ -21,6 +21,11 @@ type Channel = {
   opt_out_button_index: number | null;
   followups_enabled: boolean;
   virtual_visits_enabled: boolean;
+  surgeries_enabled: boolean;
+  surgery_template_name: string | null;
+  surgery_template_lang: string;
+  surgery_template_params: ParamSpec[];
+  surgery_image_url: string | null;
   recipient_exclusions: { companies?: string[]; keywords?: string[] };
 };
 
@@ -48,6 +53,11 @@ const EMPTY_FORM = {
   opt_out_button_index: "",
   followups_enabled: false,
   virtual_visits_enabled: false,
+  surgeries_enabled: false,
+  surgery_template_name: "",
+  surgery_template_lang: "es",
+  surgery_template_params: "doctor, patient, material",
+  surgery_image_url: "",
   exclusion_companies: "",
   exclusion_keywords: "",
 };
@@ -128,6 +138,11 @@ export default function OutboundChannelSection({
                   opt_out_button_index: c.opt_out_button_index == null ? "" : String(c.opt_out_button_index),
                   followups_enabled: c.followups_enabled,
                   virtual_visits_enabled: c.virtual_visits_enabled,
+                  surgeries_enabled: c.surgeries_enabled,
+                  surgery_template_name: c.surgery_template_name || "",
+                  surgery_template_lang: c.surgery_template_lang || "es",
+                  surgery_template_params: paramsToText(c.surgery_template_params),
+                  surgery_image_url: c.surgery_image_url || "",
                   exclusion_companies: (c.recipient_exclusions?.companies || []).join(", "),
                   exclusion_keywords: (c.recipient_exclusions?.keywords || []).join(", "),
                 }
@@ -162,6 +177,11 @@ export default function OutboundChannelSection({
         opt_out_button_index: form.opt_out_button_index.trim() === "" ? null : Number(form.opt_out_button_index),
         followups_enabled: form.followups_enabled,
         virtual_visits_enabled: form.virtual_visits_enabled,
+        surgeries_enabled: form.surgeries_enabled,
+        surgery_template_name: form.surgery_template_name.trim() || null,
+        surgery_template_lang: form.surgery_template_lang.trim() || "es",
+        surgery_template_params: textToParams(form.surgery_template_params),
+        surgery_image_url: form.surgery_image_url.trim() || null,
         recipient_exclusions: { companies: list(form.exclusion_companies), keywords: list(form.exclusion_keywords) },
       };
       const res = await fetch(`/api/admin/tenants/${tenantId}/outbound-channel`, {
@@ -197,7 +217,7 @@ export default function OutboundChannelSection({
     </div>
   );
 
-  const check = (key: "followups_enabled" | "virtual_visits_enabled", label: string) => (
+  const check = (key: "followups_enabled" | "virtual_visits_enabled" | "surgeries_enabled", label: string) => (
     <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", marginBottom: 8 }}>
       <input type="checkbox" checked={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.checked })} />
       <span className={styles.formLabel} style={{ margin: 0 }}>{label}</span>
@@ -209,7 +229,7 @@ export default function OutboundChannelSection({
       <div style={sectionTitle}>Canal de salida · WhatsApp del comercial (Kapso)</div>
       <p style={{ fontSize: 12, color: "var(--text3)", margin: "0 0 12px" }}>
         Segundo número, solo de salida hacia médicos y contactos: seguimientos automáticos de propuesta
-        y visitas virtuales. Lo que entra a ese número nunca llega al agente. Modo actual
+        visitas virtuales y confirmación de cirugías. Lo que entra a ese número nunca llega al agente. Modo actual
         (WA_OUTBOUND_MODE en Vercel): <strong>{MODE_LABEL[mode] || mode}</strong>.
         {!exists && " Este cliente aún no tiene canal."}
       </p>
@@ -258,12 +278,26 @@ export default function OutboundChannelSection({
       </p>
 
       <div className={styles.formRow}>
+        {input("surgery_template_name", "Plantilla de cirugías", "nombre_de_plantilla")}
+        {input("surgery_template_lang", "Idioma", "es")}
+      </div>
+      <div className={styles.formRow}>
+        {input("surgery_template_params", "Variables (en orden)", "doctor, patient, material")}
+        {input("surgery_image_url", "Imagen del encabezado", "vacío si la plantilla no lleva")}
+      </div>
+      <p style={{ ...hint, marginTop: -8, marginBottom: 12 }}>
+        Variables: doctor, patient, material, institution, surgery_date, sender_label. Botones de la plantilla, en este
+        orden: 0 = confirma, 1 = tiene una pregunta.
+      </p>
+
+      <div className={styles.formRow}>
         {input("exclusion_companies", "Empresas excluidas", "texto contenido en el nombre, separadas por coma")}
         {input("exclusion_keywords", "Palabras excluidas", "cargo, especialidad o empresa")}
       </div>
 
       {check("followups_enabled", "Enviar los seguimientos de propuesta automáticamente")}
       {check("virtual_visits_enabled", "Permitir visitas virtuales desde el agente")}
+      {check("surgeries_enabled", "Permitir confirmar cirugías con los médicos desde el agente")}
 
       <button
         type="button"

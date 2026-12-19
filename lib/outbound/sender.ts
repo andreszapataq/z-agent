@@ -8,13 +8,13 @@ import {
 import type { HttpErrorLike } from "../safe-error";
 import { isAllowedRecipient, type OutboundMode } from "./mode";
 import { describeSendError, sendErrorFromResponse, type SendErrorInfo } from "./recipients";
-import type { OutboundChannel } from "./types";
+import type { OutboundChannel, OutboundKind } from "./types";
 
 // ============================================================
 // Envío por el canal de salida, según WA_OUTBOUND_MODE
 // ============================================================
 // Único punto que habla con Kapso para el canal de salida. Los flujos
-// (seguimientos, visita virtual) deciden QUÉ enviar; aquí se decide SI sale
+// (seguimientos, visita virtual, cirugías) deciden QUÉ enviar; aquí se decide SI sale
 // y por dónde: off/dry_run no llaman a Kapso, sandbox manda texto por el
 // número sandbox, live manda la plantilla por el número del comercial.
 
@@ -22,7 +22,7 @@ export type SendRequest = {
   channel: OutboundChannel;
   // Celular en formato +573XXXXXXXXX (ya validado por el flujo).
   to: string;
-  kind: "followup" | "virtual_visit";
+  kind: OutboundKind;
   template: TemplateMessage;
 };
 

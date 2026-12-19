@@ -1,7 +1,8 @@
 import { safeError } from "../safe-error";
 import { handleFollowupDeliveryFailure, type FollowupHubSpot, type FollowupRepo } from "./followups";
 import { describeSendError, isOptOutError, maskPhone, retryAdvice, type SendErrorInfo } from "./recipients";
-import { OPT_OUT_PAYLOAD, type OptOutSource, type OutboundMessageRow, type OutboundMessageStatus } from "./types";
+import { handleSurgeryButton, handleSurgeryChatReply, type SurgeryReplyDeps, type SurgeryReplyResult, type SurgeryRepo } from "./surgery";
+import { OPT_OUT_PAYLOAD, parseSurgeryPayload, type OptOutSource, type OutboundMessageRow, type OutboundMessageStatus } from "./types";
 
 // ============================================================
 // Webhook del canal de salida (formato "kapso" de Kapso)
@@ -13,6 +14,8 @@ import { OPT_OUT_PAYLOAD, type OptOutSource, type OutboundMessageRow, type Outbo
 //   - failed de una visita virtual → nota en el contacto y aviso a quien la pidió
 //   - botón de baja / marketing_preference_changed → lista de bajas; si la
 //     baja es nueva, nota en el contacto de HubSpot y aviso al comercial
+//   - botones de la confirmación de cirugía → evidencia, nota y aviso; si el
+//     médico escribe en vez de tocar un botón, solo se avisa (sin el texto)
 //   - mensajes recibidos y ecos de la app del comercial → solo metadatos
 // Por coexistencia, a este webhook llega TODO lo que el comercial chatea; por
 // eso no se guarda el texto de ningún mensaje.
@@ -51,6 +54,7 @@ type KapsoMessage = {
   from?: string;
   to?: string;
   type?: string;
+  timestamp?: string | number;
   button?: { payload?: string; text?: string };
   interactive?: { button_reply?: { id?: string; title?: string } };
   errors?: Array<{ code?: number | string; title?: string; message?: string; error_data?: { details?: string } }>;
@@ -104,6 +108,7 @@ export type WebhookDeps = {
   tenantId: string | null;
   messages: OutboundMessageRepo;
   followups: Pick<FollowupRepo, "findByWamid" | "update">;
+  surgeries: Omit<SurgeryRepo, "insert" | "listSince" | "markSent">;
   hubspotFor(tenantId: string): Promise<FollowupHubSpot | null>;
   optOuts: {
     add(tenantId: string, phone: string, source: OptOutSource): Promise<boolean>;
@@ -131,9 +136,21 @@ export type EventResult =
   | "echo_ignored"
   | "inbound_ignored"
   | "opt_out"
+  | SurgeryReplyResult
+  | "surgery_chat_reply"
   | "preference_applied"
   | "preference_ignored"
   | "ignored";
+
+function surgeryReplyDeps(tenantId: string, deps: WebhookDeps): SurgeryReplyDeps {
+  return {
+    surgeries: deps.surgeries,
+    hubspot: () => deps.hubspotFor(tenantId),
+    notify: (requester, text) => deps.notify(tenantId, requester, text),
+    log: (action, details) => deps.log(tenantId, action, details),
+    now: deps.now,
+  };
+}
 
 export async function handleKapsoEvent(d: KapsoDelivery, deps: WebhookDeps): Promise<EventResult> {
   const msg = d.payload.message as KapsoMessage | undefined;
@@ -157,6 +174,14 @@ export async function handleKapsoEvent(d: KapsoDelivery, deps: WebhookDeps): Pro
         if (isNew) await announceOptOut(deps.tenantId, msg.from, deps);
         return "opt_out";
       }
+      const tap = parseSurgeryPayload(msg?.button?.payload ?? msg?.interactive?.button_reply?.id);
+      if (tap && deps.tenantId && msg?.from) {
+        return handleSurgeryButton(
+          deps.tenantId,
+          { ...tap, from: msg.from, wamid: msg.id ?? null, timestamp: msg.timestamp ?? null },
+          surgeryReplyDeps(deps.tenantId, deps)
+        );
+      }
       // Solo metadatos: nunca el texto, nunca al agente.
       await deps.log(deps.tenantId, "wa_outbound_inbound_ignored", {
         wamid: msg?.id ?? null,
@@ -164,6 +189,9 @@ export async function handleKapsoEvent(d: KapsoDelivery, deps: WebhookDeps): Pro
         origin: msg?.kapso?.origin ?? null,
         from: maskPhone(msg?.from),
       });
+      if (deps.tenantId && msg?.from && (await handleSurgeryChatReply(deps.tenantId, msg.from, surgeryReplyDeps(deps.tenantId, deps)))) {
+        return "surgery_chat_reply";
+      }
       return "inbound_ignored";
     }
 
@@ -276,6 +304,16 @@ async function handleStatus(status: "delivered" | "read" | "failed", msg: KapsoM
     } else {
       await deps.notify(row.tenant_id, null, `⚠️ El WhatsApp de seguimiento a ${row.recipient_name || "un contacto"} (${row.phone}) no se entregó: ${reason}.`);
     }
+  } else if (row.kind === "surgery") {
+    const surgery = await deps.surgeries.findByWamid(wamid);
+    if (surgery) await deps.surgeries.markFailed(surgery.id, reason);
+    const advice = retryAdvice(err);
+    await deps.notify(
+      row.tenant_id,
+      row.requested_by || null,
+      `⚠️ El mensaje de la cirugía${surgery ? ` de ${surgery.patient_name}` : ""} a ${row.recipient_name || "un médico"} (${row.phone}) no se entregó: ${reason}.` +
+        (advice ? ` ${advice}` : " Escríbele a mano para no frenar el despacho.")
+    );
   } else {
     const piece = row.piece_title ? `«${row.piece_title}» ` : "";
     const noted = await noteVisitFailure(row, reason, deps);

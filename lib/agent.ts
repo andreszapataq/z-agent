@@ -7,6 +7,7 @@ import { loadConversationHistory, saveConversationTurn, TaskRef } from "./conver
 import type { AgentInput } from "./inbound";
 import { formatForWhatsApp } from "./whatsapp-format";
 import { summarizeTool, stripInternalTrace } from "./tool-trace";
+import { ORDER_PLACEHOLDER, carriesOrderDetails, looksLikeSurgeryOrder, maskLongNumbers } from "./patient-data";
 import { safeError, type HttpErrorLike } from "./safe-error";
 import { deliverProposal, validateProposalParams } from "./proposals";
 import { randomUUID } from "crypto";
@@ -16,7 +17,8 @@ import { followupRepo, loadOutboundChannel, pieceRepo } from "./outbound/store";
 import { senderLabel } from "./outbound/followups";
 import { FOLLOWUP_SEND_LABEL, addDays, bogotaDate, endOfBogotaDay } from "./outbound/schedule";
 import { listContentPieces, prepareVirtualVisit, sendVirtualVisit, MAX_VV_RECIPIENTS } from "./outbound/virtual-visit";
-import { virtualVisitDeps } from "./outbound/runtime";
+import { listSurgeries, prepareSurgery, recordSurgery, sendSurgery, surgeriesReady } from "./outbound/surgery";
+import { surgeryDeps, virtualVisitDeps } from "./outbound/runtime";
 
 // Modelo del agente: Claude vía la API de Anthropic. Se puede cambiar sin
 // deploy de código con la variable AGENT_MODEL.
@@ -82,6 +84,11 @@ type ToolInput = {
   contact_ids?: string[];
   piece_slug?: string;
   preview_id?: string;
+  treatment?: string;
+  patient?: string;
+  material?: string;
+  surgery_date?: string;
+  surgery_id?: string;
 };
 
 const FUNCTION_DEFS: FunctionDef[] = [
@@ -457,6 +464,61 @@ const FUNCTION_DEFS: FunctionDef[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "prepare_surgery_confirmation",
+      description:
+        "Prepara (NO envía) el WhatsApp que le pide a un médico aceptar el material para una cirugía. Valida al médico (celular del CRM, bajas, exclusiones) y devuelve la vista previa con un preview_id que vence en 30 min. Una llamada por cirugía. Si responde `invalid` o `cannot_send`, NO quedó preparada.",
+      parameters: {
+        type: "object",
+        properties: {
+          contact_id: { type: "string", description: "ID del MÉDICO en el CRM (de search_contact). El celular sale de ahí, nunca de la orden." },
+          treatment: { type: "string", enum: ["Dr.", "Dra."], description: "Tratamiento del médico, para el saludo. Sale de la orden o de su nombre de pila; si el nombre no lo deja claro, pregunta antes de llamar." },
+          patient: { type: "string", description: "SOLO el nombre completo del paciente. Nunca documento, teléfono, edad ni diagnóstico." },
+          material: { type: "string", description: "Injerto o material solicitado, en palabras claras y con la cantidad si la orden la trae (ej. 'chips óseos 15 cc', 'sustituto óseo', 'parche de duramadre')." },
+          institution: { type: "string", description: "Clínica u hospital de la cirugía, si se conoce." },
+          surgery_date: { type: "string", description: "Fecha de la CIRUGÍA en YYYY-MM-DD, solo si la orden la dice. No uses la fecha de impresión ni la de solicitud." },
+        },
+        required: ["contact_id", "treatment", "patient", "material"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "send_surgery_confirmation",
+      description:
+        "Envía al médico el mensaje de la cirugía ya preparado, desde el número del comercial. SOLO después de que el usuario confirmó la vista previa en un mensaje nuevo, y SOLO con el preview_id exacto de prepare_surgery_confirmation.",
+      parameters: {
+        type: "object",
+        properties: { preview_id: { type: "string", description: "preview_id de prepare_surgery_confirmation" } },
+        required: ["preview_id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_surgery_confirmations",
+      description:
+        "Lista las cirugías enviadas a médicos en los últimos 30 días con su id, médico, paciente, material y estado: sent (sin respuesta), replied (escribió en el chat), question (tiene una pregunta), confirmed (aceptó), failed (no se entregó), sending (en proceso).",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "record_surgery_confirmation",
+      description:
+        "Registra como evidencia que el médico ACEPTÓ escribiendo en el chat (no con el botón). Solo si el usuario dice explícitamente que el médico aceptó, y con el `id` exacto de list_surgery_confirmations. No se puede deshacer.",
+      parameters: {
+        type: "object",
+        properties: { surgery_id: { type: "string", description: "Campo `id` de list_surgery_confirmations" } },
+        required: ["surgery_id"],
+      },
+    },
+  },
 ];
 
 const TOOLS: Anthropic.Tool[] = FUNCTION_DEFS.map((t) => ({
@@ -468,6 +530,13 @@ const TOOLS: Anthropic.Tool[] = FUNCTION_DEFS.map((t) => ({
 const FOLLOWUP_TOOLS = new Set(["list_followups", "cancel_followup"]);
 const VIRTUAL_VISIT_TOOLS = new Set(["list_content_pieces", "prepare_virtual_visit", "send_virtual_visit"]);
 
+const SURGERY_TOOLS = new Set([
+  "prepare_surgery_confirmation",
+  "send_surgery_confirmation",
+  "list_surgery_confirmations",
+  "record_surgery_confirmation",
+]);
+
 // Herramientas que dependen de configuración del tenant: solo se ofrecen al
 // modelo cuando el tenant las tiene habilitadas.
 function toolsForTenant(tenant: Tenant, outbound: OutboundChannel | null): Anthropic.Tool[] {
@@ -475,6 +544,7 @@ function toolsForTenant(tenant: Tenant, outbound: OutboundChannel | null): Anthr
     if (t.name === "generate_proposal") return proposalsEnabled(tenant);
     if (FOLLOWUP_TOOLS.has(t.name)) return Boolean(outbound?.followups_enabled);
     if (VIRTUAL_VISIT_TOOLS.has(t.name)) return Boolean(outbound?.virtual_visits_enabled);
+    if (SURGERY_TOOLS.has(t.name)) return surgeriesReady(outbound);
     return true;
   });
 }
@@ -490,10 +560,11 @@ function proposalsEnabled(tenant: Tenant): boolean {
   return Boolean(tenant.proposals_api_url && tenant.proposals_api_secret);
 }
 
-async function logActivity(tenantId: string, action: string, details: Record<string, unknown>) {
+async function logActivity(tenantId: string, action: string, details: Record<string, unknown>, id?: string) {
   try {
     const supabase = createAdminClient();
     await supabase.from("activity_log").insert({
+      ...(id ? { id } : {}),
       tenant_id: tenantId,
       action,
       details,
@@ -503,12 +574,23 @@ async function logActivity(tenantId: string, action: string, details: Record<str
   }
 }
 
+// Reemplaza el mensaje ya guardado de este turno: resultó ser una orden de
+// cirugía que looksLikeSurgeryOrder no reconoció (ver patient-data.ts).
+async function redactStoredMessage(id: string, details: Record<string, unknown>) {
+  const supabase = createAdminClient();
+  const results = await Promise.all([
+    supabase.from("activity_log").update({ details }).eq("id", id),
+    supabase.from("conversation_messages").update({ content: ORDER_PLACEHOLDER }).eq("id", id),
+  ]);
+  for (const { error } of results) if (error) console.error("[redact error]", safeError(error));
+}
+
 export async function processMessage(
   input: string | AgentInput,
   tenant: Tenant,
   phone?: string
 ): Promise<string> {
-  const { text: userMessage, images = [] } = typeof input === "string" ? { text: input } : input;
+  const { text: userMessage, images = [], documents = [] } = typeof input === "string" ? { text: input } : input;
   const crm = getCrmAdapter(tenant);
   // Un id por mensaje del usuario: send_virtual_visit rechaza una vista previa
   // creada en este mismo turno (exige un "sí" en un mensaje nuevo).
@@ -562,7 +644,7 @@ Nunca declares el estado de una empresa sin que provenga del resultado de \`sear
 - Todo contacto nuevo va asociado a su empresa: obtén el \`company_id\` con \`search_company\` (si la institución tiene sede en la ciudad del contacto, usa la sede). Si la empresa no existe, pregúntale al usuario si la creas con \`create_company\`.
 - \`create_contact\` y \`create_company\` pueden responder \`possible_duplicate\`: en ese caso NO se creó nada. Muestra los registros parecidos y pregunta. Solo reintenta con \`allow_duplicate: true\` si el usuario confirma que es otro.
 - Si una tool responde con un error de validación (teléfono incompleto, especialidad inválida, falta la empresa), no inventes el dato: pídeselo al usuario.
-- Cuando el usuario envía un contacto compartido (📇) o una foto (📷), extrae los datos, muéstrale cómo quedaría el registro y espera su confirmación antes de crear. En las fotos de tarjetas, lee con cuidado nombres y números; si algo no se ve claro, pregúntalo. Si el texto parece dictado por voz y trae nombres que suenan raros, confírmalos.`;
+- Cuando el usuario envía un contacto compartido (📇) o la foto (📷) de una tarjeta o de los datos de una persona, extrae los datos, muéstrale cómo quedaría el registro y espera su confirmación antes de crear. En las fotos de tarjetas, lee con cuidado nombres y números; si algo no se ve claro, pregúntalo. Si el texto parece dictado por voz y trae nombres que suenan raros, confírmalos.`;
 
   const noHallucinationContext =
     `\n\n🚫 REGLA ANTIALUCINACIÓN (CRÍTICA): NUNCA afirmes que un contacto, empresa, deal o tarea existe o NO existe en el CRM sin haberlo verificado con la tool correspondiente (\`search_company\`, \`search_contact\`, \`search_deal\`, \`list_tasks\`) en este mismo turno o en un turno anterior cuyo [Registro interno] lo muestre. Si el usuario pide ese tipo de verificación, primero llama la tool y responde SOLO con base en su resultado. Si no tienes una tool capaz de verificar lo que se pide, dilo explícitamente en vez de adivinar. JAMÁS devuelvas el listado que te dio el usuario como si fuera el resultado de una verificación.`;
@@ -645,6 +727,32 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
 6. Si el resultado trae \`mode\` "dry_run", el sistema está en modo prueba a propósito mientras se configura el canal: no es un error ni falta revisar nada. Dilo en una línea, sin la palabra "dry_run": "Modo prueba: no salió nada real. Cuando se active el envío, saldrá así a <destinatarios>." No sugieras revisar la configuración ni volver a prepararlo, y no lo vuelvas a mencionar en los turnos siguientes salvo que te pregunten. Si trae "sandbox", di que fue una prueba por el número de pruebas.`
     : "";
 
+  const surgeryContext = surgeriesReady(outbound)
+    ? `\n\n🏥 CONFIRMACIÓN DE CIRUGÍAS CON EL MÉDICO: al usuario le llegan órdenes de cirugías que necesitan injerto u otro material, y te las reenvía como texto, foto (📷) o PDF (📄). Tú le escribes al médico desde el WhatsApp de ${sender} para que acepte el material; su respuesta queda guardada como evidencia. Una orden de cirugía NO es un contacto para registrar: si lo que llega tiene paciente, procedimiento o material, sigue este flujo aunque el usuario no escriba nada más.
+1. Saca de la orden: médico que opera u ordena, nombre del paciente, material, y si aparecen, institución y fecha de la cirugía. Ten cuidado:
+   - Suele haber dos nombres de persona. El del paciente va junto a un documento, una edad o un teléfono; el del médico va con su especialidad, su firma o su registro, o suelto después del procedimiento. Si no es evidente quién es quién, pregunta.
+   - El teléfono que trae la orden es del PACIENTE. Nunca lo uses para escribirle al médico ni lo guardes en un contacto.
+   - El material puede venir abreviado o mal escrito ("SHIF OSEO 15 CC" = chips óseos 15 cc): escríbelo claro. Si la orden no dice qué material es, pregúntalo.
+   - Si hay varias cirugías, son varios mensajes: una preparación por cada una.
+2. Busca al médico con \`search_contact\`. En la orden viene con nombre completo y en el CRM puede estar más corto: si no aparece, prueba primer nombre + primer apellido y luego solo los apellidos. Si hay varios candidatos o el nombre no coincide bien, pregunta. Si no está en el CRM, o está sin celular, pide el celular del médico y ofrece registrarlo con las reglas de contactos.
+   El mensaje lo saluda como "Dr. Apellidos" o "Dra. Apellidos": decide por lo que diga la orden o el usuario y, si no, por su nombre de pila. Si el nombre sirve para hombre o mujer o no lo reconoces (Alexis, Yeimar, solo iniciales), pregunta "¿Es Dr. o Dra.?" antes de preparar; no adivines.
+3. Llama \`prepare_surgery_confirmation\` y muestra una vista previa CORTA:
+   🏥 *Confirmación de cirugía*
+   *Médico:* Dr./Dra. y nombre, como viene en \`doctor\` · empresa (celular terminado en XXXX)
+   *Paciente:* nombre
+   *Material:* material
+   *Institución* y *Fecha*: solo si se conocen.
+   ¿Se lo envío desde tu WhatsApp? Responde "sí".
+   Si el resultado trae \`already_sent\`, agrega antes de la pregunta: "⚠️ Ya se le escribió por este paciente el <fecha>" y si ya confirmó. Si trae \`repeat_check_failed\`, di que no pudiste revisar si ya se le había escrito. Agrega una línea "Ojo:" solo si algo no cuadra (el contacto no parece médico, o su nombre en el CRM difiere del de la orden).
+4. Si no puedes preparar todavía porque falta un dato, escribe en tu respuesta lo que ya sacaste (médico, paciente, material, institución, fecha, y el celular del médico si el usuario te lo dio): en el siguiente mensaje ya no verás la orden, ni siquiera si llegó como texto. Si en el historial ves "Orden de cirugía reenviada" y falta un dato que no está en tus respuestas, pídelo.
+5. Solo cuando el usuario confirme en un mensaje nuevo, llama \`send_surgery_confirmation\` con el \`preview_id\` exacto. Si hay varias vistas previas pendientes y el "sí" no dice cuál, pregunta cuál o si todas. Si cambia un dato, prepárala de nuevo.
+6. Al enviar, di que el mensaje salió y que avisarás cuando el médico responda. No digas que el médico aceptó: eso solo lo muestra el estado \`confirmed\`.
+7. Si el médico pregunta o responde por escrito, lo atiende el usuario desde su WhatsApp: tú no ves ese chat. Cuando el usuario te diga que el médico aceptó ("el Dr. X dijo que sí"), ubica la cirugía con \`list_surgery_confirmations\` (si hay varias de ese médico, pregunta cuál) y regístrala con \`record_surgery_confirmation\`. Si el usuario no dice claramente que aceptó, no registres nada.
+8. Para "¿qué médicos faltan por confirmar?" o "¿ya respondió el Dr. X?" usa \`list_surgery_confirmations\`.
+9. 🔒 DATOS DEL PACIENTE: de la orden usa solo el nombre. No repitas en tus respuestas, notas ni tareas su documento, teléfono, edad o diagnóstico.
+10. Si el resultado trae \`status\` "dry_run", es modo prueba a propósito: di en una línea "Modo prueba: no salió nada real", sin sugerir revisar nada.`
+    : "";
+
   // Historial reciente de la conversación (turnos user/assistant) para que
   // el agente pueda actuar sobre confirmaciones y referencias del mensaje
   // anterior ("Sí", "marcala como completada"). Vacío si no hay phone.
@@ -688,7 +796,8 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
     pipelineContext +
     proposalContext +
     followupsContext +
-    virtualVisitContext;
+    virtualVisitContext +
+    surgeryContext;
   const dynamicSystem = (dateContext + recentTasksContext).trim();
 
   const system: Anthropic.TextBlockParam[] = [
@@ -701,6 +810,13 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
       (img): Anthropic.ImageBlockParam => ({
         type: "image",
         source: { type: "base64", media_type: img.mediaType, data: img.data },
+      })
+    ),
+    ...documents.map(
+      (doc): Anthropic.DocumentBlockParam => ({
+        type: "document",
+        title: doc.name,
+        source: { type: "base64", media_type: "application/pdf", data: doc.data },
       })
     ),
     { type: "text", text: userMessage },
@@ -716,8 +832,13 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
   }
   const messages: Anthropic.MessageParam[] = [...prior, { role: "user", content: userContent }];
 
-  await logActivity(tenant.id, "message_received", { text: userMessage, images: images.length });
-  if (phone) await saveConversationTurn(tenant.id, phone, "user", userMessage);
+  // El modelo lee la orden completa en este turno; lo guardado no la lleva.
+  const surgeries = surgeriesReady(outbound);
+  const counts = { images: images.length, documents: documents.length };
+  const storedText = surgeries && looksLikeSurgeryOrder(userMessage) ? ORDER_PLACEHOLDER : userMessage;
+  let redactPending = surgeries && storedText === userMessage && carriesOrderDetails(userMessage);
+  await logActivity(tenant.id, "message_received", { text: storedText, ...counts }, turnId);
+  if (phone) await saveConversationTurn(tenant.id, phone, "user", storedText, undefined, turnId);
 
   // Acumulamos las tareas que el agente liste durante este loop para
   // persistirlas como metadata del turno (sus task_id reales viajan al
@@ -991,11 +1112,55 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
             if (result.status === "error" || result.status === "rejected") isError = true;
             break;
           }
+          case "prepare_surgery_confirmation":
+          case "send_surgery_confirmation":
+          case "list_surgery_confirmations":
+          case "record_surgery_confirmation": {
+            if (!outbound || !surgeriesReady(outbound)) throw new Error("la confirmación de cirugías no está activa para este cliente");
+            if (!phone) throw new Error("no sé quién pide el envío");
+            const deps = surgeryDeps(tenant);
+            if (!deps) throw new Error("la confirmación de cirugías requiere HubSpot");
+            if (name === "list_surgery_confirmations") {
+              toolResult = JSON.stringify(await listSurgeries(tenant.id, deps));
+              break;
+            }
+            if (name === "prepare_surgery_confirmation" && redactPending) {
+              redactPending = false;
+              await redactStoredMessage(turnId, { text: ORDER_PLACEHOLDER, ...counts });
+            }
+            const ctx = { tenantId: tenant.id, requester: phone, turnId, channel: outbound };
+            const result =
+              name === "prepare_surgery_confirmation"
+                ? await prepareSurgery(
+                    ctx,
+                    {
+                      contactId: input.contact_id,
+                      treatment: input.treatment,
+                      patient: input.patient,
+                      material: input.material,
+                      institution: input.institution,
+                      surgeryDate: input.surgery_date,
+                    },
+                    deps
+                  )
+                : name === "send_surgery_confirmation"
+                  ? await sendSurgery(ctx, { previewId: input.preview_id || "" }, deps)
+                  : await recordSurgery(ctx, { surgeryId: input.surgery_id || "" }, deps);
+            toolResult = JSON.stringify(result);
+            if (["error", "invalid", "rejected", "not_sent"].includes(String(result.status))) isError = true;
+            break;
+          }
           default:
             toolResult = `Tool desconocido: ${name}`;
             isError = true;
         }
-        await logActivity(tenant.id, "tool_used", { tool: name, input });
+        // Si el modelo puso ahí un documento, la preparación se rechaza, pero
+        // el intento tampoco debe quedar guardado.
+        const loggedInput =
+          name === "prepare_surgery_confirmation"
+            ? { ...input, patient: maskLongNumbers(String(input.patient ?? "")), material: maskLongNumbers(String(input.material ?? "")), institution: maskLongNumbers(String(input.institution ?? "")) }
+            : input;
+        await logActivity(tenant.id, "tool_used", { tool: name, input: loggedInput });
       } catch (err) {
         const e = err as HttpErrorLike;
         const detail = e?.response?.data?.message || e.message;

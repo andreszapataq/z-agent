@@ -3,6 +3,7 @@ import { digitsOnly } from "../authorized";
 import { safeError } from "../safe-error";
 import type { FollowupRepo, OptOutRepo, OutboundRepo } from "./followups";
 import type { PieceRepo, VisitHistoryRepo } from "./virtual-visit";
+import type { SurgeryRepo } from "./surgery";
 import { decideMarketingPreference, type OutboundMessageRepo } from "./webhook-events";
 import type {
   ContentPiece,
@@ -11,6 +12,7 @@ import type {
   OutboundChannel,
   OutboundMessageRow,
   RecipientExclusions,
+  SurgeryRow,
   TemplateParamSpec,
 } from "./types";
 
@@ -38,6 +40,11 @@ export function normalizeChannel(row: Record<string, unknown>): OutboundChannel 
     opt_out_button_index: typeof row.opt_out_button_index === "number" ? row.opt_out_button_index : null,
     followups_enabled: row.followups_enabled === true,
     virtual_visits_enabled: row.virtual_visits_enabled === true,
+    surgeries_enabled: row.surgeries_enabled === true,
+    surgery_template_name: (row.surgery_template_name as string) || null,
+    surgery_template_lang: (row.surgery_template_lang as string) || "es",
+    surgery_template_params: asParams(row.surgery_template_params, ["doctor", "patient", "material"]),
+    surgery_image_url: (row.surgery_image_url as string) || null,
     recipient_exclusions: {
       companies: Array.isArray(ex.companies) ? ex.companies.map(String) : [],
       keywords: Array.isArray(ex.keywords) ? ex.keywords.map(String) : [],
@@ -272,6 +279,78 @@ export const outboundMessageRepo: OutboundRepo & OutboundMessageRepo & VisitHist
   },
   async update(id, patch) {
     const { error } = await createAdminClient().from("wa_outbound_messages").update(patch).eq("id", id);
+    if (error) throw error;
+  },
+};
+
+const surgeryTable = () => createAdminClient().from("wa_surgery_confirmations");
+
+export const surgeryRepo: SurgeryRepo = {
+  async insert(row) {
+    const { error } = await surgeryTable().insert(row);
+    if (error) throw error;
+  },
+  async get(tenantId, id) {
+    const { data, error } = await surgeryTable().select("*").eq("tenant_id", tenantId).eq("id", id).maybeSingle();
+    if (error) throw error;
+    return (data as SurgeryRow) || null;
+  },
+  async listSince(tenantId, sinceIso) {
+    const { data, error } = await surgeryTable()
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .gte("created_at", sinceIso)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    return (data || []) as SurgeryRow[];
+  },
+  async markSent(id, wamid) {
+    const saved = await surgeryTable().update({ wamid }).eq("id", id);
+    if (saved.error) throw saved.error;
+    const { error } = await surgeryTable().update({ status: "sent" }).eq("id", id).eq("status", "sending");
+    if (error) throw error;
+  },
+  async markFailed(id, message) {
+    const { error } = await surgeryTable().update({ status: "failed", error: message }).eq("id", id).neq("status", "confirmed");
+    if (error) throw error;
+  },
+  async confirm(id, patch) {
+    const { data, error } = await surgeryTable()
+      .update({ ...patch, status: "confirmed" })
+      .eq("id", id)
+      .neq("status", "confirmed")
+      .select("id");
+    if (error) throw error;
+    return (data || []).length === 1;
+  },
+  async markQuestion(id) {
+    const { data, error } = await surgeryTable()
+      .update({ status: "question" })
+      .eq("id", id)
+      .in("status", ["sending", "sent", "replied"])
+      .select("id");
+    if (error) throw error;
+    return (data || []).length === 1;
+  },
+  async markReplied(tenantId, phone, sinceIso) {
+    const { data, error } = await surgeryTable()
+      .update({ status: "replied" })
+      .eq("tenant_id", tenantId)
+      .eq("phone", phone)
+      .in("status", ["sending", "sent"])
+      .gte("created_at", sinceIso)
+      .select("*");
+    if (error) throw error;
+    return (data || []) as SurgeryRow[];
+  },
+  async findByWamid(wamid) {
+    const { data, error } = await surgeryTable().select("*").eq("wamid", wamid).maybeSingle();
+    if (error) throw error;
+    return (data as SurgeryRow) || null;
+  },
+  async setHubspotError(id, message) {
+    const { error } = await surgeryTable().update({ hubspot_error: message }).eq("id", id);
     if (error) throw error;
   },
 };
