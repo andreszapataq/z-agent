@@ -61,7 +61,10 @@ export function exclusionReason(target: ExclusionTarget, rules: RecipientExclusi
 }
 
 // Valores disponibles para las variables de una plantilla.
-export type TemplateVars = Partial<Record<"first_name" | "company" | "piece_title" | "sender_label", string | null>>;
+export type TemplateVars = Partial<Record<
+    "first_name" | "company" | "piece_title" | "sender_label" | "doctor" | "patient" | "material" | "institution" | "surgery_date",
+    string | null
+  >>;
 
 // Arma los parámetros del cuerpo según la especificación guardada en la DB.
 // Un valor vacío no se reemplaza por nada inventado: devuelve `missing` y el

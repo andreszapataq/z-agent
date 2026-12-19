@@ -24,6 +24,11 @@ export type OutboundChannel = {
   opt_out_button_index: number | null;
   followups_enabled: boolean;
   virtual_visits_enabled: boolean;
+  surgeries_enabled: boolean;
+  surgery_template_name: string | null;
+  surgery_template_lang: string;
+  surgery_template_params: TemplateParamSpec[];
+  surgery_image_url: string | null;
   recipient_exclusions: RecipientExclusions;
   created_at?: string;
   updated_at?: string;
@@ -52,12 +57,14 @@ export type FollowupRow = {
   cancelled_at?: string | null;
 };
 
+export type OutboundKind = "followup" | "virtual_visit" | "surgery";
+
 export type OutboundMessageStatus = "accepted" | "delivered" | "read" | "failed";
 
 export type OutboundMessageRow = {
   id?: string;
   tenant_id: string;
-  kind: "followup" | "virtual_visit";
+  kind: OutboundKind;
   followup_id?: string | null;
   contact_id?: string | null;
   deal_id?: string | null;
@@ -94,3 +101,50 @@ export type OptOutSource = "button" | "marketing_preference" | "api_error" | "ma
 // Payload que Z-Agent le pone al botón de baja de las plantillas para
 // reconocer la respuesta en el webhook sin depender del texto del botón.
 export const OPT_OUT_PAYLOAD = "ZAGENT_OPT_OUT";
+
+// ------------------------------------------------------------
+// Confirmación de cirugías (ver surgery.ts)
+// ------------------------------------------------------------
+
+export type SurgeryStatus = "sending" | "sent" | "replied" | "question" | "confirmed" | "failed";
+
+export type SurgeryRow = {
+  id: string;
+  tenant_id: string;
+  contact_id: string;
+  doctor_name: string;
+  phone: string;
+  patient_name: string;
+  material: string;
+  institution?: string | null;
+  surgery_date?: string | null;
+  status: SurgeryStatus;
+  mode: "sandbox" | "live";
+  template_name?: string | null;
+  wamid?: string | null;
+  error?: string | null;
+  response_source?: "button" | "manual" | null;
+  response_wamid?: string | null;
+  responded_at?: string | null;
+  confirmed_by?: string | null;
+  hubspot_error?: string | null;
+  requested_by?: string | null;
+  created_at?: string;
+};
+
+// Posición fija de los dos botones en la plantilla.
+export const SURGERY_BUTTONS = { confirm: 0, question: 1 } as const;
+export type SurgeryAnswer = keyof typeof SURGERY_BUTTONS;
+
+// El payload lleva el id de la cirugía: el toque del médico queda ligado a ESA
+// cirugía aunque tenga varias pendientes.
+const SURGERY_PREFIX: Record<SurgeryAnswer, string> = { confirm: "ZAGENT_SX_OK:", question: "ZAGENT_SX_ASK:" };
+
+export function surgeryPayload(answer: SurgeryAnswer, id: string): string {
+  return `${SURGERY_PREFIX[answer]}${id}`;
+}
+
+export function parseSurgeryPayload(payload: string | null | undefined): { answer: SurgeryAnswer; id: string } | null {
+  const m = /^ZAGENT_SX_(OK|ASK):([0-9a-f-]{36})$/i.exec(String(payload || ""));
+  return m ? { answer: m[1].toUpperCase() === "OK" ? "confirm" : "question", id: m[2] } : null;
+}

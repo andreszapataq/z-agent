@@ -10,9 +10,10 @@ import { getKv } from "./kv";
 import { getAllowlist, getOutboundMode, sandboxConfig } from "./mode";
 import { kapsoTransport, sendOutbound, type SendRequest } from "./sender";
 import { HubSpotOutboundClient } from "./hubspot-client";
-import { followupRepo, logActivity, optOutRepo, outboundMessageRepo, pieceRepo } from "./store";
+import { followupRepo, logActivity, optOutRepo, outboundMessageRepo, pieceRepo, surgeryRepo } from "./store";
 import type { FollowupDeps } from "./followups";
 import type { VirtualVisitDeps } from "./virtual-visit";
+import type { SurgeryDeps } from "./surgery";
 import type { WebhookDeps } from "./webhook-events";
 
 // ============================================================
@@ -96,6 +97,24 @@ export function virtualVisitDeps(tenant: Tenant): VirtualVisitDeps | null {
   };
 }
 
+export function surgeryDeps(tenant: Tenant): SurgeryDeps | null {
+  const hubspot = hubspotFor(tenant);
+  if (!hubspot) return null;
+  return {
+    now: () => new Date(),
+    mode: getOutboundMode(),
+    allowlist: getAllowlist(),
+    kv: getKv(),
+    hubspot,
+    surgeries: surgeryRepo,
+    optOuts: optOutRepo,
+    outbound: outboundMessageRepo,
+    send: send(tenant.id),
+    log: (action, details) => logActivity(tenant.id, action, details),
+    newId: () => crypto.randomUUID(),
+  };
+}
+
 export function webhookDeps(tenantId: string | null): WebhookDeps {
   const tenants = new Map<string, Promise<Tenant | null>>();
   const tenantOf = (id: string) => {
@@ -106,6 +125,7 @@ export function webhookDeps(tenantId: string | null): WebhookDeps {
     tenantId,
     messages: outboundMessageRepo,
     followups: followupRepo,
+    surgeries: surgeryRepo,
     hubspotFor: async (id) => {
       const t = await tenantOf(id);
       return t ? hubspotFor(t) : null;

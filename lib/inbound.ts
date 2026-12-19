@@ -1,15 +1,19 @@
 import { WhatsAppCreds, downloadMedia } from "./whatsapp";
 import type { HttpErrorLike } from "./safe-error";
+import { maskLongNumbers } from "./patient-data";
 
 // ============================================================
 // Mensajes entrantes → entrada del agente
 // ============================================================
-// El comercial no solo escribe: reenvía contactos de WhatsApp y manda fotos
-// de tarjetas. Las notas de voz se responden pidiendo dictado por teclado. Aquí convertimos cada tipo de mensaje de la Cloud
-// API (mismo formato con Meta directo o con Kapso) en una entrada uniforme
-// para el agente: texto + imágenes opcionales.
+// El comercial no solo escribe: reenvía contactos de WhatsApp, fotos (tarjetas,
+// órdenes de cirugía) y PDF. Las notas de voz se responden pidiendo dictado por
+// teclado. Aquí convertimos cada tipo de mensaje de la Cloud API (mismo formato
+// con Meta directo o con Kapso) en una entrada uniforme para el agente: texto +
+// imágenes o PDF opcionales.
 
 export type AgentImage = { mediaType: "image/jpeg" | "image/png" | "image/gif" | "image/webp"; data: string };
+
+export type AgentDocument = { name: string; data: string };
 
 export type AgentInput = {
   // Texto que ve el modelo y que queda en la memoria de conversación.
@@ -17,6 +21,9 @@ export type AgentInput = {
   // Imágenes (base64) para que el modelo las lea con visión. No se guardan en
   // la memoria; solo su descripción textual en `text`.
   images?: AgentImage[];
+  // PDF (base64). Igual que las imágenes: el modelo lo lee en este turno y no
+  // se guarda; en la memoria queda solo el nombre del archivo.
+  documents?: AgentDocument[];
 };
 
 export type InboundResult = { ok: true; input: AgentInput } | { ok: false; reply: string };
@@ -38,6 +45,7 @@ export type WhatsAppInboundMessage = {
   text?: { body?: string };
   contacts?: WhatsAppSharedContact[];
   image?: { id?: string; caption?: string };
+  document?: { id?: string; caption?: string; filename?: string; mime_type?: string };
   button?: { text?: string };
   interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
 };
@@ -54,9 +62,15 @@ export type WhatsAppWebhookBody = {
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 // Límite de tamaño por imagen de la API de Claude.
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// Una orden pesa menos de 1 MB. La API acepta más, pero en base64 y con el loop
+// del agente un PDF grande agota el tiempo del webhook.
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
 
 export const UNSUPPORTED_REPLY =
-  "Por ahora puedo leer mensajes de texto, fotos (por ejemplo de tarjetas) y contactos compartidos. ¿Me lo puedes enviar de alguna de esas formas?";
+  "Por ahora puedo leer mensajes de texto, fotos, archivos PDF y contactos compartidos. ¿Me lo puedes enviar de alguna de esas formas?";
+
+const PDF_TYPE = "application/pdf";
+export const ONLY_PDF_REPLY = "De los archivos solo puedo leer PDF. ¿Me lo envías en PDF o como foto?";
 
 export const VOICE_NOTE_REPLY =
   "Todavía no puedo escuchar notas de voz 🙉. Para hablarme, usa el micrófono del teclado (el de dictado, no el de WhatsApp): tu voz queda escrita y me llega como texto.";
@@ -94,7 +108,7 @@ export async function toAgentInput(message: WhatsAppInboundMessage, creds: Whats
         }
         const text = caption
           ? `📷 Foto enviada con el texto: «${caption}»`
-          : "📷 Foto enviada sin texto (probablemente una tarjeta de presentación o los datos de un contacto).";
+          : "📷 Foto enviada sin texto (puede ser una tarjeta de presentación, los datos de un contacto o la orden de una cirugía).";
         return {
           ok: true,
           input: { text, images: [{ mediaType: mimeType as AgentImage["mediaType"], data: data.toString("base64") }] },
@@ -103,6 +117,33 @@ export async function toAgentInput(message: WhatsAppInboundMessage, creds: Whats
         const e = err as HttpErrorLike;
         console.error("[inbound] image:", e?.response?.status || e?.message);
         return { ok: false, reply: "No pude descargar la foto. ¿Me la envías de nuevo?" };
+      }
+    }
+
+    case "document": {
+      const id = message.document?.id;
+      if (!id) return { ok: false, reply: UNSUPPORTED_REPLY };
+      const name = String(message.document?.filename || "documento.pdf").replace(/\s+/g, " ").trim().slice(0, 150);
+      const caption = String(message.document?.caption || "").trim();
+      // Se mira el tipo antes de bajar el archivo: un Excel o un video no sirven.
+      const declared = String(message.document?.mime_type || "").split(";")[0].trim();
+      if (declared && declared !== PDF_TYPE) return { ok: false, reply: ONLY_PDF_REPLY };
+      try {
+        const { data, mimeType } = await downloadMedia(creds, id);
+        if (mimeType !== PDF_TYPE && declared !== PDF_TYPE) return { ok: false, reply: ONLY_PDF_REPLY };
+        if (data.length > MAX_PDF_BYTES) {
+          return { ok: false, reply: "El PDF es muy pesado para leerlo (más de 10 MB). ¿Me envías una foto de la página que importa?" };
+        }
+        const withCaption = caption && caption !== name ? ` con el texto: «${caption}»` : "";
+        return {
+          ok: true,
+          // El texto se guarda; un nombre de archivo puede llevar la cédula.
+          input: { text: `📄 PDF enviado: «${maskLongNumbers(name)}»${withCaption}`, documents: [{ name, data: data.toString("base64") }] },
+        };
+      } catch (err) {
+        const e = err as HttpErrorLike;
+        console.error("[inbound] document:", e?.response?.status || e?.message);
+        return { ok: false, reply: "No pude descargar el PDF. ¿Me lo envías de nuevo?" };
       }
     }
 

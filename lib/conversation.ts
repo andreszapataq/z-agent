@@ -101,14 +101,16 @@ export async function saveConversationTurn(
   phone: string,
   role: "user" | "assistant",
   content: string,
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown>,
+  // Id de la fila, si después puede hacer falta reemplazar su texto.
+  id?: string
 ): Promise<void> {
   if (!content) return;
   try {
     const supabase = createAdminClient();
     await supabase
       .from("conversation_messages")
-      .insert({ tenant_id: tenantId, phone, role, content, metadata: metadata ?? null });
+      .insert({ ...(id ? { id } : {}), tenant_id: tenantId, phone, role, content, metadata: metadata ?? null });
   } catch (e) {
     console.error("[conversation save error]", safeError(e));
   }

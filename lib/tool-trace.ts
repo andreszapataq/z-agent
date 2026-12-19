@@ -113,6 +113,19 @@ export function summarizeTool(
       const sent = (d?.results || []).filter((r) => r.status === "sent").length;
       return `send_virtual_visit(${input?.preview_id}) → ${d?.status ?? "?"}; enviados: ${sent}/${d?.results?.length ?? 0}`;
     }
+    case "prepare_surgery_confirmation": {
+      const d = data as { status?: string; preview_id?: string; doctor?: string; patient?: string; reason?: string } | null;
+      if (d?.status !== "preview") return `${name} → ${d?.status ?? "?"}${d?.reason ? `: ${short(d.reason, 80)}` : ""}. NO enviado.`;
+      return `${name} → preview_id=${d.preview_id} (${d.doctor}, paciente ${d.patient}). NO enviado aún.`;
+    }
+    case "send_surgery_confirmation": {
+      const d = data as { status?: string; doctor?: string; patient?: string; surgery_id?: string } | null;
+      return `${name}(${input?.preview_id}) → ${d?.status ?? "?"}: ${d?.doctor ?? "?"}, paciente ${d?.patient ?? "?"}${d?.surgery_id ? ` surgery_id=${d.surgery_id}` : ""}`;
+    }
+    case "list_surgery_confirmations": {
+      const items = Array.isArray(data) ? (data as Array<{ id: string; doctor: string; patient: string; status: string }>) : [];
+      return `${name} → ${items.length} cirugía(s)${items.length ? `: ${items.slice(0, 8).map((s) => `${s.doctor} / ${s.patient} [${s.status}] id=${s.id}`).join("; ")}` : ""}`;
+    }
     default:
       return `${name} → ${short(typeof data === "string" ? data : JSON.stringify(data))}`;
   }

@@ -67,6 +67,12 @@ const templateParamSchema = z.union([
   z.object({ name: z.string().min(1).max(64), value: z.enum(["first_name", "company", "sender_label", "piece_title"]) }),
 ]);
 
+const SURGERY_TOKENS = ["doctor", "patient", "material", "institution", "surgery_date", "sender_label"] as const;
+const surgeryParamSchema = z.union([
+  z.enum(SURGERY_TOKENS),
+  z.object({ name: z.string().min(1).max(64), value: z.enum(SURGERY_TOKENS) }),
+]);
+
 export const outboundChannelSchema = z.object({
   api_key: z.string().max(2048).nullable().optional(),
   phone_number_id: z.string().regex(/^\d{5,32}$/, "phone_number_id debe ser numérico").nullable().optional(),
@@ -79,6 +85,11 @@ export const outboundChannelSchema = z.object({
   opt_out_button_index: z.number().int().min(0).max(9).nullable().optional(),
   followups_enabled: z.boolean().optional(),
   virtual_visits_enabled: z.boolean().optional(),
+  surgeries_enabled: z.boolean().optional(),
+  surgery_template_name: z.string().regex(/^[a-z0-9_]{1,512}$/, "nombre de plantilla: minúsculas, números y _").nullable().optional(),
+  surgery_template_lang: z.string().regex(/^[a-z]{2}(_[A-Z]{2})?$/, "idioma como es o es_CO").optional(),
+  surgery_template_params: z.array(surgeryParamSchema).max(10).optional(),
+  surgery_image_url: z.string().url().startsWith("https://", "la imagen debe ser https").max(2048).nullable().optional(),
   recipient_exclusions: z
     .object({
       companies: z.array(z.string().min(1).max(120)).max(50).optional(),
