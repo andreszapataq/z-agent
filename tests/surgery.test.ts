@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanSurgeryInput, dropSingleQuantity, listSurgeries, prepareSurgery, recordSurgery, sendSurgery, type SurgeryDeps } from "../lib/outbound/surgery";
+import { cleanSurgeryInput, dropSingleQuantity, firstSurname, listSurgeries, prepareSurgery, recordSurgery, sendSurgery, type SurgeryDeps } from "../lib/outbound/surgery";
 import { handleKapsoEvent, type WebhookDeps } from "../lib/outbound/webhook-events";
 import { OutboundSendError, type SendRequest } from "../lib/outbound/sender";
 import { memoryKv } from "../lib/outbound/kv";
@@ -127,7 +127,7 @@ test("cirugía: preparar no envía; enviar exige un turno nuevo y la misma conve
   assert.equal(w.sent.length, 1);
   const { to, template } = w.sent[0];
   assert.equal(to, `+${DOCTOR}`);
-  assert.deepEqual(template.body.map((b) => b.text), ["Dr. Médico Demo", "Paciente Ficticia Demo", "chips óseos 15 cc"]);
+  assert.deepEqual(template.body.map((b) => b.text), ["Dr. Médico", "Paciente Ficticia Demo", "chips óseos 15 cc"]);
   assert.deepEqual(template.quickReplyPayloads, [
     { index: 0, payload: surgeryPayload("confirm", ID) },
     { index: 1, payload: surgeryPayload("question", ID) },
@@ -300,4 +300,18 @@ test("material: una sola unidad va sin número; volúmenes y cantidades mayores 
   for (const [input, expected] of cases) assert.equal(dropSingleQuantity(input), expected, input);
   const r = cleanSurgeryInput({ treatment: "Dr.", patient: "Ana Ejemplo", material: "sustituto óseo (cantidad 1)" });
   assert.ok(r.ok && r.data.material === "sustituto óseo");
+});
+
+test("saludo: primer apellido, con sus partículas", () => {
+  const cases: Array<[string | null, string]> = [
+    ["Miranda Grau", "Miranda"],
+    ["Pérez-Gómez Ruiz", "Pérez-Gómez"],
+    ["De la Hoz Pérez", "De la Hoz"],
+    ["del Castillo Rojas", "del Castillo"],
+    ["San Martín López", "San Martín"],
+    ["Quintero", "Quintero"],
+    ["  Prueba   Salas ", "Prueba"],
+    [null, ""],
+  ];
+  for (const [input, expected] of cases) assert.equal(firstSurname(input), expected, String(input));
 });

@@ -105,6 +105,20 @@ export function dropSingleQuantity(material: string): string {
   return out || material;
 }
 
+// En Colombia se saluda al médico por el primer apellido: "Dr. Miranda", no
+// "Dr. Miranda Grau". Las partículas van con él: "De la Hoz Pérez" → "De la Hoz".
+const SURNAME_PARTICLES = new Set(["de", "del", "la", "las", "los", "san", "santa", "van", "von", "da", "di", "do", "dos"]);
+
+export function firstSurname(lastName: string | null | undefined): string {
+  const words = oneLine(lastName).split(" ").filter(Boolean);
+  const out: string[] = [];
+  for (const w of words) {
+    out.push(w);
+    if (!SURNAME_PARTICLES.has(w.toLowerCase())) break;
+  }
+  return out.join(" ");
+}
+
 export function cleanSurgeryInput(input: SurgeryInput): { ok: true; data: CleanSurgery } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const treatment = oneLine(input.treatment);
@@ -160,7 +174,7 @@ type StoredSurgery = CleanSurgery & {
   turnId: string;
   contactId: string;
   doctorName: string;
-  // Como va en el saludo: "Dr. Gutiérrez Saavedra".
+  // Como va en el saludo: "Dr. Gutiérrez" (primer apellido).
   doctorGreeting: string;
   phone: string;
 };
@@ -207,7 +221,7 @@ export async function prepareSurgery(ctx: SurgeryContext, input: SurgeryInput, d
     turnId: ctx.turnId,
     contactId: c.id,
     doctorName: `${data.treatment} ${fullName}`,
-    doctorGreeting: `${data.treatment} ${oneLine(c.lastName) || oneLine(c.firstName)}`,
+    doctorGreeting: `${data.treatment} ${firstSurname(c.lastName) || oneLine(c.firstName)}`,
     phone,
   };
   const params = buildTemplateParams(ctx.channel.surgery_template_params, templateVars(stored, ctx.channel));
