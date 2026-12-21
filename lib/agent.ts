@@ -476,7 +476,7 @@ const FUNCTION_DEFS: FunctionDef[] = [
           contact_id: { type: "string", description: "ID del MÉDICO en el CRM (de search_contact). El celular sale de ahí, nunca de la orden." },
           treatment: { type: "string", enum: ["Dr.", "Dra."], description: "Tratamiento del médico, para el saludo. Sale de la orden o de su nombre de pila; si el nombre no lo deja claro, pregunta antes de llamar." },
           patient: { type: "string", description: "SOLO el nombre completo del paciente. Nunca documento, teléfono, edad ni diagnóstico." },
-          material: { type: "string", description: "Injerto o material solicitado, en palabras claras y con la cantidad si la orden la trae (ej. 'chips óseos 15 cc', 'sustituto óseo', 'parche de duramadre')." },
+          material: { type: "string", description: "Injerto o material solicitado, en palabras claras (ej. 'chips óseos 15 cc', 'sustituto óseo', 'parche de duramadre'). Incluye el volumen o la cantidad solo si es más de una unidad ('2 sustitutos óseos'); una sola unidad va sin número." },
           institution: { type: "string", description: "Clínica u hospital de la cirugía, si se conoce." },
           surgery_date: { type: "string", description: "Fecha de la CIRUGÍA en YYYY-MM-DD, solo si la orden la dice. No uses la fecha de impresión ni la de solicitud." },
         },

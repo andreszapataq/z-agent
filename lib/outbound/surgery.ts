@@ -93,11 +93,23 @@ function oneLine(raw: unknown): string {
   return String(raw ?? "").replace(/\s+/g, " ").trim();
 }
 
+// Una sola unidad no se escribe: "sustituto óseo (cantidad 1)" → "sustituto
+// óseo". Los volúmenes ("15 cc", "1 cc") se conservan.
+const UNITS = "(?:cc|ml|mm|cm|g|gr|mg)\\b";
+const ONE_TRAILING = /\s*[(,\-–]?\s*(?:cantidad|cant\.?|x|por)\s*:?\s*(?:1|una?|uno)\s*(?:unidad(?:es)?)?\s*\)?\s*$/i;
+const ONE_LEADING = new RegExp(`^(?:1|una?|uno)\\s+(?:unidad(?:es)?\\s+(?:de\\s+)?)?(?!${UNITS})(?=\\p{L})`, "iu");
+const ONE_UNIT_TRAILING = /\s*[(,]?\s*1\s*(?:unidad(?:es)?|und\.?|u\.?)\s*\)?\s*$/i;
+
+export function dropSingleQuantity(material: string): string {
+  const out = material.replace(ONE_TRAILING, "").replace(ONE_UNIT_TRAILING, "").replace(ONE_LEADING, "").trim();
+  return out || material;
+}
+
 export function cleanSurgeryInput(input: SurgeryInput): { ok: true; data: CleanSurgery } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const treatment = oneLine(input.treatment);
   const patient = cleanPersonName(oneLine(input.patient)) || "";
-  const material = oneLine(input.material);
+  const material = dropSingleQuantity(oneLine(input.material));
   const institution = oneLine(input.institution);
   const surgeryDate = oneLine(input.surgeryDate);
 

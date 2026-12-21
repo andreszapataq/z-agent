@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanSurgeryInput, listSurgeries, prepareSurgery, recordSurgery, sendSurgery, type SurgeryDeps } from "../lib/outbound/surgery";
+import { cleanSurgeryInput, dropSingleQuantity, listSurgeries, prepareSurgery, recordSurgery, sendSurgery, type SurgeryDeps } from "../lib/outbound/surgery";
 import { handleKapsoEvent, type WebhookDeps } from "../lib/outbound/webhook-events";
 import { OutboundSendError, type SendRequest } from "../lib/outbound/sender";
 import { memoryKv } from "../lib/outbound/kv";
@@ -280,4 +280,24 @@ test("entrada: un archivo que no es PDF se rechaza sin descargarlo", async () =>
   const creds = { provider: "kapso" as const, phoneId: "1", token: "x" };
   const r = await toAgentInput({ from: ASKER, type: "document", document: { id: "1", filename: "a.xlsx", mime_type: "application/vnd.ms-excel" } }, creds);
   assert.deepEqual(r, { ok: false, reply: ONLY_PDF_REPLY });
+});
+
+test("material: una sola unidad va sin número; volúmenes y cantidades mayores se conservan", () => {
+  const cases: Array<[string, string]> = [
+    ["sustituto óseo (cantidad 1)", "sustituto óseo"],
+    ["sustituto óseo, cantidad: 1", "sustituto óseo"],
+    ["Sustituto óseo x 1", "Sustituto óseo"],
+    ["sustituto óseo (1 unidad)", "sustituto óseo"],
+    ["1 sustituto óseo", "sustituto óseo"],
+    ["un parche de duramadre", "parche de duramadre"],
+    ["1 unidad de sustituto óseo", "sustituto óseo"],
+    ["chips óseos 15 cc", "chips óseos 15 cc"],
+    ["1 cc de DBM putty", "1 cc de DBM putty"],
+    ["2 sustitutos óseos", "2 sustitutos óseos"],
+    ["sustituto óseo (cantidad 2)", "sustituto óseo (cantidad 2)"],
+    ["chips óseos 10 cc x 1", "chips óseos 10 cc"],
+  ];
+  for (const [input, expected] of cases) assert.equal(dropSingleQuantity(input), expected, input);
+  const r = cleanSurgeryInput({ treatment: "Dr.", patient: "Ana Ejemplo", material: "sustituto óseo (cantidad 1)" });
+  assert.ok(r.ok && r.data.material === "sustituto óseo");
 });
