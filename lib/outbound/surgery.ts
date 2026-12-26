@@ -105,6 +105,12 @@ export function dropSingleQuantity(material: string): string {
   return out || material;
 }
 
+// El material va en su propia línea de la plantilla ("Material: Chips óseos
+// 15 cc"), así que empieza con mayúscula. El resto se deja como viene (DBM, cc).
+export function capitalizeFirst(text: string): string {
+  return text.replace(/^\p{Ll}/u, (c) => c.toLocaleUpperCase("es"));
+}
+
 // En Colombia se saluda al médico por el primer apellido: "Dr. Miranda", no
 // "Dr. Miranda Grau". Las partículas van con él: "De la Hoz Pérez" → "De la Hoz".
 const SURNAME_PARTICLES = new Set(["de", "del", "la", "las", "los", "san", "santa", "van", "von", "da", "di", "do", "dos"]);
@@ -123,7 +129,7 @@ export function cleanSurgeryInput(input: SurgeryInput): { ok: true; data: CleanS
   const errors: string[] = [];
   const treatment = oneLine(input.treatment);
   const patient = cleanPersonName(oneLine(input.patient)) || "";
-  const material = dropSingleQuantity(oneLine(input.material));
+  const material = capitalizeFirst(dropSingleQuantity(oneLine(input.material)));
   const institution = oneLine(input.institution);
   const surgeryDate = oneLine(input.surgeryDate);
 
