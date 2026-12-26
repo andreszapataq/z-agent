@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanSurgeryInput, dropSingleQuantity, firstSurname, listSurgeries, prepareSurgery, recordSurgery, sendSurgery, type SurgeryDeps } from "../lib/outbound/surgery";
+import { capitalizeFirst, cleanSurgeryInput, dropSingleQuantity, firstSurname, listSurgeries, prepareSurgery, recordSurgery, sendSurgery, type SurgeryDeps } from "../lib/outbound/surgery";
 import { handleKapsoEvent, type WebhookDeps } from "../lib/outbound/webhook-events";
 import { OutboundSendError, type SendRequest } from "../lib/outbound/sender";
 import { memoryKv } from "../lib/outbound/kv";
@@ -96,7 +96,7 @@ test("cirugía: los datos del paciente se reducen al nombre; documento o teléfo
   const ok = cleanSurgeryInput({ ...ORDER, institution: "Clínica\n Ficticia", surgeryDate: "2026-12-26" });
   assert.deepEqual(ok, {
     ok: true,
-    data: { treatment: "Dr.", patient: "Paciente Ficticia Demo", material: "chips óseos 15 cc", institution: "Clínica Ficticia", surgeryDate: "2026-12-26" },
+    data: { treatment: "Dr.", patient: "Paciente Ficticia Demo", material: "Chips óseos 15 cc", institution: "Clínica Ficticia", surgeryDate: "2026-12-26" },
   });
   for (const bad of [
     { patient: "Paciente Demo 10000001" },
@@ -127,7 +127,7 @@ test("cirugía: preparar no envía; enviar exige un turno nuevo y la misma conve
   assert.equal(w.sent.length, 1);
   const { to, template } = w.sent[0];
   assert.equal(to, `+${DOCTOR}`);
-  assert.deepEqual(template.body.map((b) => b.text), ["Dr. Médico", "Paciente Ficticia Demo", "chips óseos 15 cc"]);
+  assert.deepEqual(template.body.map((b) => b.text), ["Dr. Médico", "Paciente Ficticia Demo", "Chips óseos 15 cc"]);
   assert.deepEqual(template.quickReplyPayloads, [
     { index: 0, payload: surgeryPayload("confirm", ID) },
     { index: 1, payload: surgeryPayload("question", ID) },
@@ -195,7 +195,7 @@ test("botón «confirmo»: guarda la evidencia con la hora del médico, nota y u
   assert.equal(row.responded_at, new Date(1796673540 * 1000).toISOString());
   assert.equal(w.notes.length, 1);
   assert.equal(w.notes[0].contactId, "21");
-  assert.match(w.notes[0].body, /Dr\. Luis Médico Demo aceptó el material · Paciente: Paciente Ficticia Demo · Material: chips óseos 15 cc · Respuesta: tocó el botón/);
+  assert.match(w.notes[0].body, /Dr\. Luis Médico Demo aceptó el material · Paciente: Paciente Ficticia Demo · Material: Chips óseos 15 cc · Respuesta: tocó el botón/);
   assert.equal(h.notices.length, 1);
   assert.equal(h.notices[0].to, ASKER);
   assert.match(h.notices[0].text, /confirmó la cirugía/);
@@ -299,7 +299,20 @@ test("material: una sola unidad va sin número; volúmenes y cantidades mayores 
   ];
   for (const [input, expected] of cases) assert.equal(dropSingleQuantity(input), expected, input);
   const r = cleanSurgeryInput({ treatment: "Dr.", patient: "Ana Ejemplo", material: "sustituto óseo (cantidad 1)" });
-  assert.ok(r.ok && r.data.material === "sustituto óseo");
+  assert.ok(r.ok && r.data.material === "Sustituto óseo");
+});
+
+test("material: empieza con mayúscula y el resto queda como viene", () => {
+  const cases: Array<[string, string]> = [
+    ["matriz ósea desmineralizada 10 cc", "Matriz ósea desmineralizada 10 cc"],
+    ["órtesis de prueba", "Órtesis de prueba"],
+    ["DBM putty 5 cc", "DBM putty 5 cc"],
+    ["Chips óseos 15 cc", "Chips óseos 15 cc"],
+    ["15 cc de chips óseos", "15 cc de chips óseos"],
+  ];
+  for (const [input, expected] of cases) assert.equal(capitalizeFirst(input), expected, input);
+  const r = cleanSurgeryInput({ treatment: "Dr.", patient: "Ana Ejemplo", material: "1 unidad de sustituto óseo" });
+  assert.ok(r.ok && r.data.material === "Sustituto óseo");
 });
 
 test("saludo: primer apellido, con sus partículas", () => {
