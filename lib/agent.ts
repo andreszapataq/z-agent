@@ -22,7 +22,7 @@ import { surgeryDeps, virtualVisitDeps } from "./outbound/runtime";
 
 // Modelo del agente: Claude vía la API de Anthropic. Se puede cambiar sin
 // deploy de código con la variable AGENT_MODEL.
-const DEFAULT_MODEL = "claude-sonnet-5-5";
+const DEFAULT_MODEL = "claude-sonnet-5-6";
 
 let _anthropic: Anthropic | null = null;
 function getAnthropic(): Anthropic {
@@ -879,6 +879,9 @@ No canceles nada que el usuario no haya pedido. Si pregunta qué seguimientos sa
     const response = await getAnthropic().messages.create({
       model,
       max_tokens: 2048,
+      // Explícito porque el valor por defecto cambia según el modelo (Sonnet 5.5:
+      // high; Sonnet 5.6: medium). El razonamiento cuenta dentro de max_tokens.
+      output_config: { effort: "medium" },
       // Caché automática del final de la conversación: en la 2.ª+ iteración
       // del loop, el historial y los tool_result anteriores se leen de caché
       // ($0,10/M) en vez de cobrarse completos ($2/M). No cambia lo que ve el
